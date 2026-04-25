@@ -1,0 +1,20 @@
+[package]
+name = "fmt-ground-station"
+version = "0.0.0"
+description = "Desktop ground station shell for FMT-Firmware"
+authors = ["stevenajex"]
+license = "UNLICENSED"
+edition = "2021"
+
+[lib]
+name = "fmt_ground_station_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serialport = "4"
+tauri = { version = "2", features = ["devtools"] }
