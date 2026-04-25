@@ -1,9 +1,10 @@
 [package]
 name = "fmt-ground-station"
 version = "0.0.0"
-description = "Desktop ground station shell for FMT-Firmware"
-authors = ["stevenajex"]
-license = "UNLICENSED"
+description = "Tauri 2 + React 18 desktop ground station for FMT-Firmware (MAVLink over UDP/TCP/Serial)"
+authors = ["Steven Ajex"]
+license = "Apache-2.0"
+repository = "https://github.com/Steven-Ajex/FMT-Ground-Station"
 edition = "2021"
 
 [lib]
