@@ -1,5 +1,6 @@
 import type { GroundStationState } from '../types/ground-station'
 import { NotesStack } from '../components/NotesStack'
+import { OnboardLogsPanel } from '../components/OnboardLogsPanel'
 import { PanelHeader } from '../components/PanelHeader'
 import { StatGrid } from '../components/StatGrid'
 import {
@@ -191,6 +192,8 @@ export function DiagnosticsPage({ state }: DiagnosticsPageProps) {
       </section>
 
       <section className="diagnostics-layout">
+        <OnboardLogsPanel />
+
         <article className="panel">
           <PanelHeader label="Sensors" title="Truth status for runtime data producers" />
           <NotesStack notes={truthModel.sensorNotes} />

@@ -1,9 +1,11 @@
 mod commands;
+mod ftp;
 mod mavlink;
 mod telemetry;
 
 use commands::{
     calibration_command_send,
+    ftp_download_file, ftp_list_directory,
     console_command_send, console_interrupt_send,
     debug_log,
     manual_control_send,
@@ -18,6 +20,7 @@ use telemetry::{
     UdpMavlinkRuntime,
 };
 
+pub const TAURI_FTP_DOWNLOAD_PROGRESS_EVENT: &str = "ftp-download-progress";
 pub const TAURI_UDP_MAVLINK_PACKET_EVENT: &str = "udp-mavlink-packet";
 pub const TAURI_UDP_MAVLINK_SEMANTIC_EVENT: &str = "udp-mavlink-semantic";
 pub const TAURI_SERIAL_MAVLINK_PACKET_EVENT: &str = "serial-mavlink-packet";
@@ -44,6 +47,8 @@ pub fn run() {
             console_command_send,
             console_interrupt_send,
             calibration_command_send,
+            ftp_list_directory,
+            ftp_download_file,
             parameter_set_send,
             parameter_request_read_send,
             parameter_request_list_send,

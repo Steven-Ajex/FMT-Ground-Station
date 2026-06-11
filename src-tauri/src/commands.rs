@@ -286,6 +286,156 @@ pub fn manual_control_send(
     send_manual_control_via_transport(&udp_runtime, &tcp_runtime, &serial_runtime, request)
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FtpListRequest {
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FtpDownloadRequest {
+    pub path: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FtpDownloadResult {
+    pub saved_path: String,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FtpDownloadProgress {
+    pub path: String,
+    pub received_bytes: u64,
+    pub total_bytes: u64,
+}
+
+#[tauri::command]
+pub fn ftp_list_directory(
+    request: FtpListRequest,
+    udp_runtime: State<'_, UdpMavlinkRuntime>,
+    tcp_runtime: State<'_, TcpMavlinkRuntime>,
+    serial_runtime: State<'_, SerialMavlinkRuntime>,
+) -> Result<Vec<crate::ftp::FtpEntry>, String> {
+    let _op_guard = crate::ftp::acquire_op_lock()?;
+    let inbox = crate::ftp::register_inbox()?;
+
+    let send = |payload: &[u8; crate::ftp::FTP_PAYLOAD_LEN]| {
+        send_targeted_frame_via_transport(
+            &udp_runtime,
+            &tcp_runtime,
+            &serial_runtime,
+            |target_system, target_component, sequence| {
+                encode_file_transfer_protocol_frame(sequence, target_system, target_component, payload)
+            },
+        )
+    };
+
+    crate::ftp::list_directory(&send, &inbox.receiver, &request.path)
+}
+
+#[tauri::command]
+pub fn ftp_download_file(
+    app: tauri::AppHandle,
+    request: FtpDownloadRequest,
+    udp_runtime: State<'_, UdpMavlinkRuntime>,
+    tcp_runtime: State<'_, TcpMavlinkRuntime>,
+    serial_runtime: State<'_, SerialMavlinkRuntime>,
+) -> Result<FtpDownloadResult, String> {
+    use tauri::Emitter;
+
+    let _op_guard = crate::ftp::acquire_op_lock()?;
+    let inbox = crate::ftp::register_inbox()?;
+
+    let send = |payload: &[u8; crate::ftp::FTP_PAYLOAD_LEN]| {
+        send_targeted_frame_via_transport(
+            &udp_runtime,
+            &tcp_runtime,
+            &serial_runtime,
+            |target_system, target_component, sequence| {
+                encode_file_transfer_protocol_frame(sequence, target_system, target_component, payload)
+            },
+        )
+    };
+
+    let progress_path = request.path.clone();
+    let content = crate::ftp::download_file(&send, &inbox.receiver, &request.path, |received, total| {
+        let _ = app.emit(
+            crate::TAURI_FTP_DOWNLOAD_PROGRESS_EVENT,
+            FtpDownloadProgress {
+                path: progress_path.clone(),
+                received_bytes: received,
+                total_bytes: total,
+            },
+        );
+    })?;
+
+    let saved_path = save_downloaded_log(&request.path, &content)?;
+
+    Ok(FtpDownloadResult {
+        saved_path,
+        size_bytes: content.len() as u64,
+    })
+}
+
+/// Persist a downloaded log under <Downloads>/fmt-logs/, avoiding collisions.
+fn save_downloaded_log(remote_path: &str, content: &[u8]) -> Result<String, String> {
+    let file_name = remote_path
+        .rsplit('/')
+        .find(|segment| !segment.is_empty())
+        .unwrap_or("download.bin");
+
+    let base_dir = dirs::download_dir()
+        .or_else(dirs::home_dir)
+        .ok_or_else(|| "could not resolve a download directory".to_string())?
+        .join("fmt-logs");
+
+    std::fs::create_dir_all(&base_dir)
+        .map_err(|error| format!("failed to create {}: {error}", base_dir.display()))?;
+
+    let mut candidate = base_dir.join(file_name);
+    let mut attempt = 1u32;
+    while candidate.exists() {
+        let (stem, extension) = match file_name.rsplit_once('.') {
+            Some((stem, extension)) if !stem.is_empty() => (stem, format!(".{extension}")),
+            _ => (file_name, String::new()),
+        };
+        candidate = base_dir.join(format!("{stem}-{attempt}{extension}"));
+        attempt += 1;
+    }
+
+    std::fs::write(&candidate, content)
+        .map_err(|error| format!("failed to write {}: {error}", candidate.display()))?;
+
+    Ok(candidate.display().to_string())
+}
+
+fn encode_file_transfer_protocol_frame(
+    sequence: u8,
+    target_system: u8,
+    target_component: u8,
+    ftp_payload: &[u8; crate::ftp::FTP_PAYLOAD_LEN],
+) -> Vec<u8> {
+    const MAVLINK_MSG_ID_FILE_TRANSFER_PROTOCOL: u8 = 110;
+    const MAVLINK_FILE_TRANSFER_PROTOCOL_CRC_EXTRA: u8 = 84;
+
+    let mut payload = Vec::with_capacity(crate::ftp::FTP_MESSAGE_LEN);
+    payload.push(0); // target_network
+    payload.push(target_system);
+    payload.push(target_component);
+    payload.extend_from_slice(ftp_payload);
+
+    encode_mavlink_v1_frame(
+        sequence,
+        MAVLINK_MSG_ID_FILE_TRANSFER_PROTOCOL,
+        MAVLINK_FILE_TRANSFER_PROTOCOL_CRC_EXTRA,
+        payload,
+    )
+}
+
 fn send_targeted_frame_via_transport<F>(
     udp_runtime: &UdpMavlinkRuntime,
     tcp_runtime: &TcpMavlinkRuntime,

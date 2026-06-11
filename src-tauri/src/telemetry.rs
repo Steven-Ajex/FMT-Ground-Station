@@ -263,6 +263,10 @@ impl UdpMavlinkRuntime {
                         }
 
                         for frame in &frames {
+                            if frame.message_id == crate::ftp::MAVLINK_MSG_ID_FILE_TRANSFER_PROTOCOL {
+                                crate::ftp::deliver_ftp_message(&frame.payload);
+                            }
+
                             if let Some(event) = parse_semantic_event(frame) {
                                 if matches!(
                                     event,
@@ -534,6 +538,10 @@ impl SerialMavlinkRuntime {
                         }
 
                         for frame in &frames {
+                            if frame.message_id == crate::ftp::MAVLINK_MSG_ID_FILE_TRANSFER_PROTOCOL {
+                                crate::ftp::deliver_ftp_message(&frame.payload);
+                            }
+
                             if let Some(event) = parse_semantic_event(frame) {
                                 semantic_sink(event);
                             }
@@ -790,6 +798,10 @@ impl TcpMavlinkRuntime {
                         }
 
                         for frame in &frames {
+                            if frame.message_id == crate::ftp::MAVLINK_MSG_ID_FILE_TRANSFER_PROTOCOL {
+                                crate::ftp::deliver_ftp_message(&frame.payload);
+                            }
+
                             if let Some(event) = parse_semantic_event(frame) {
                                 if matches!(
                                     event,
