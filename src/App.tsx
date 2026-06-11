@@ -3,6 +3,7 @@ import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import './App.css'
 import { AppTopbar } from './components/AppTopbar'
 import { SidebarRail } from './components/SidebarRail'
+import { StatusBar } from './components/StatusBar'
 import { OverviewPage } from './pages/OverviewPage'
 
 const CalibrationPage = lazy(() =>
@@ -39,10 +40,11 @@ import { persistSessionPreferences } from './services/sessionPreferences'
 import { createVehicleActionRuntime, setActiveVehicleActionRuntime } from './services/vehicleActionRuntime'
 import { debugRuntimeLog } from './bridges/tauriRuntime'
 import {
-  buildPrimaryStats,
+  buildHeaderStatus,
   buildQuickActions,
-  buildSidebarHealth,
-  countChangedParameters,
+  buildStatusBarModel,
+  HEADER_MODE_OPTIONS,
+  resolveActiveModeOption,
 } from './view-models/appShell'
 import { applyParameterEdit } from './view-models/parameters'
 import {
@@ -65,8 +67,6 @@ import {
 function App() {
   const navItems = useNavItems()
   const state = useGroundStationStore((snapshot) => snapshot)
-  const [showOverviewPages, setShowOverviewPages] = useState(false)
-  const [showOverviewFlightControls, setShowOverviewFlightControls] = useState(false)
   const [consoleDraft, setConsoleDraft] = useState('')
   const [consoleTopicDraft, setConsoleTopicDraft] = useState('')
   const [consoleHistoryCursor, setConsoleHistoryCursor] = useState<number | null>(null)
@@ -376,9 +376,9 @@ function App() {
     setSelectedMissionWaypointId(state.mission.currentWaypointId)
   }, [state.mission.currentWaypointId])
 
-  const primaryStats = buildPrimaryStats(state)
+  const headerStatus = buildHeaderStatus(state)
   const quickActions = buildQuickActions(state)
-  const changedCount = countChangedParameters(state)
+  const statusBarModel = buildStatusBarModel(state)
 
   const isOverviewPage = state.activePage === 'Overview'
   const isParametersPage = state.activePage === 'Parameters'
@@ -390,7 +390,6 @@ function App() {
   const isCalibrationPage = state.activePage === 'Calibration'
   const isSettingsPage = state.activePage === 'Settings'
 
-  const sidebarHealth = buildSidebarHealth(state, changedCount)
   const consoleRuntime = createConsoleRuntime({
     setState: groundStationStore.setState,
   })
@@ -401,13 +400,6 @@ function App() {
     getState: groundStationStore.getSnapshot,
     setState: groundStationStore.setState,
   })
-
-  useEffect(() => {
-    if (!isOverviewPage) {
-      setShowOverviewPages(false)
-      setShowOverviewFlightControls(false)
-    }
-  }, [isOverviewPage])
 
   const handleQuickAction = async (actionId: string) => {
     if (actionId === 'link') {
@@ -442,14 +434,6 @@ function App() {
         | 'mode-mission'
         | 'mode-offboard',
     )
-  }
-
-  const handleOverviewQuickAction = async (actionId: string) => {
-    if (actionId !== 'link' && actionId !== 'arm-toggle') {
-      setShowOverviewFlightControls(false)
-    }
-
-    await handleQuickAction(actionId)
   }
 
   const handleVtolAction = async (actionId: 'vtol-transition' | 'vtol-retransition') => {
@@ -737,11 +721,6 @@ function App() {
     groundStationStore.setActivePage(page)
   }
 
-  const handleOverviewSelectPage = (page: typeof state.activePage) => {
-    setShowOverviewPages(false)
-    handleSelectPage(page)
-  }
-
   const handleDownloadMission = async () => {
     if (state.mission.syncState === 'dirty') {
       groundStationStore.setState((current) => createMissionDownloadGuard(current))
@@ -810,215 +789,37 @@ function App() {
     missionRuntime.keepVehicleMissionDiffField(index, field)
   }
 
-  const overviewLinkAction = quickActions.find((action) => action.id === 'link')
-  const overviewArmAction = quickActions.find((action) => action.id === 'arm-toggle')
-  const overviewFlightActions = quickActions.filter((action) =>
-    ['takeoff', 'land', 'hold', 'return'].includes(action.id),
-  )
-  const overviewVehicleLabel = state.vehicle.discovered ? state.vehicle.vehicleName : 'Awaiting Vehicle'
-  const overviewVehicleSubLabel =
-    state.link.sessionState === 'connected'
-      ? state.link.vehicleDiscoveryState === 'discovered'
-        ? state.vehicle.linkLabel
-        : `${state.vehicle.linkLabel} / waiting for heartbeat`
-      : `${state.vehicle.linkLabel} / ${state.link.sessionState}`
-  const overviewModeActions = [
-    { id: 'mode-manual' as const, label: 'Manual' },
-    { id: 'mode-stabilize' as const, label: 'Stabilize' },
-    { id: 'mode-altitude' as const, label: 'Altitude' },
-    { id: 'mode-position' as const, label: 'Position' },
-    { id: 'mode-mission' as const, label: 'Mission' },
-    { id: 'mode-offboard' as const, label: 'Offboard' },
-  ]
-  const overviewPageGroups = [
-    {
-      label: 'Operations',
-      items: ['Mission', 'Parameters', 'Calibration', 'VTOL'] as const,
-    },
-    {
-      label: 'Engineering',
-      items: ['RC / Actuator', 'Console', 'Diagnostics', 'Settings'] as const,
-    },
-  ]
-
-  if (isOverviewPage) {
-    return (
-      <div className="immersive-shell">
-        <OverviewPage state={state} />
-
-        <div className="immersive-corner immersive-corner-top-left">
-          <div className="immersive-brand-panel">
-            <div className="brand-mark">FG</div>
-            <div className="immersive-brand-copy">
-              <p className="eyebrow">FMT Ground Station</p>
-              <strong>{overviewVehicleLabel}</strong>
-              <span>{overviewVehicleSubLabel}</span>
-            </div>
-          </div>
-        </div>
-
-        <div className="immersive-corner immersive-corner-top-right">
-          <div className="immersive-toolbar">
-            {overviewLinkAction ? (
-              <button
-                className={`immersive-pill-button immersive-pill-button-${overviewLinkAction.tone}`}
-                disabled={overviewLinkAction.disabled}
-                onClick={() => void handleOverviewQuickAction(overviewLinkAction.id)}
-              >
-                <span className="immersive-pill-caption">Link</span>
-                <strong>{overviewLinkAction.label}</strong>
-                <small>{state.link.sessionState}</small>
-              </button>
-            ) : null}
-
-            {overviewArmAction ? (
-              <button
-                className={`immersive-pill-button immersive-pill-button-${overviewArmAction.tone}`}
-                disabled={overviewArmAction.disabled}
-                onClick={() => void handleOverviewQuickAction(overviewArmAction.id)}
-              >
-                <span className="immersive-pill-caption">Vehicle</span>
-                <strong>{overviewArmAction.label}</strong>
-                <small>{state.vehicle.armState}</small>
-              </button>
-            ) : null}
-
-            <button
-              className={`immersive-icon-button ${showOverviewFlightControls ? 'active' : ''}`}
-              onClick={() => {
-                setShowOverviewFlightControls((current) => !current)
-                setShowOverviewPages(false)
-              }}
-            >
-              <span className="immersive-icon immersive-icon-control" aria-hidden="true">
-                <span />
-                <span />
-                <span />
-              </span>
-              <span>Control</span>
-            </button>
-
-            <button
-              className={`immersive-icon-button ${showOverviewPages ? 'active' : ''}`}
-              onClick={() => {
-                setShowOverviewPages((current) => !current)
-                setShowOverviewFlightControls(false)
-              }}
-            >
-              <span className="immersive-icon immersive-icon-menu" aria-hidden="true">
-                <span />
-                <span />
-                <span />
-                <span />
-              </span>
-              <span>Menu</span>
-            </button>
-          </div>
-
-          {showOverviewFlightControls ? (
-            <div className="immersive-menu-panel">
-              <div className="immersive-menu-section">
-                <p className="panel-label">Vehicle Actions</p>
-                <p className="immersive-menu-caption">
-                  Keep the primary map visible while sending only the essential flight commands.
-                </p>
-                <div className="immersive-action-grid">
-                  {overviewFlightActions.map((action) => (
-                    <button
-                      key={action.id}
-                      className={`immersive-menu-button immersive-menu-button-${action.tone}`}
-                      disabled={action.disabled}
-                      onClick={() => void handleOverviewQuickAction(action.id)}
-                    >
-                      {action.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="immersive-menu-section">
-                <p className="panel-label">Flight Modes</p>
-                <p className="immersive-menu-caption">
-                  Manual, stabilized, altitude, position, mission, and offboard mode shortcuts.
-                </p>
-                <div className="immersive-mode-grid">
-                  {overviewModeActions.map((action) => (
-                    <button
-                      key={action.id}
-                      className={`immersive-menu-button ${
-                        state.vehicleActionFeedback.actionId === action.id &&
-                        state.vehicleActionFeedback.status === 'pending'
-                          ? 'is-pending'
-                          : ''
-                      }`}
-                      disabled={state.vehicleActionFeedback.status === 'pending'}
-                      onClick={() => void handleOverviewQuickAction(action.id)}
-                    >
-                      {action.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-          ) : null}
-
-          {showOverviewPages ? (
-            <div className="immersive-menu-panel">
-              {overviewPageGroups.map((group) => (
-                <div key={group.label} className="immersive-menu-section">
-                  <p className="panel-label">{group.label}</p>
-                  <div className="immersive-page-grid">
-                    {group.items.map((item) => (
-                      <button
-                        key={item}
-                        className="immersive-menu-button immersive-page-button"
-                        onClick={() => handleOverviewSelectPage(item)}
-                      >
-                        {item}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              ))}
-            </div>
-          ) : null}
-
-        </div>
-
-        {state.vehicleActionFeedback.status !== 'idle' ? (
-          <div className="immersive-corner immersive-corner-top-center">
-            <div
-              className={`immersive-feedback-panel immersive-feedback-panel-${state.vehicleActionFeedback.status}`}
-            >
-              <strong>{state.vehicleActionFeedback.label}</strong>
-              <span>{state.vehicleActionFeedback.detail}</span>
-            </div>
-          </div>
-        ) : null}
-      </div>
-    )
-  }
+  const linkStatus = headerStatus.find((item) => item.id === 'link')
+  const activeModeId = state.vehicle.discovered
+    ? resolveActiveModeOption(state.vehicle.mode)
+    : null
+  const modeDisabled =
+    state.vehicleActionFeedback.status === 'pending' ||
+    state.link.vehicleDiscoveryState !== 'discovered'
 
   return (
-    <div className="shell">
-      <AppTopbar
+    <div className="gs-shell">
+      <SidebarRail
+        navItems={navItems}
         activePage={state.activePage}
-        primaryStats={primaryStats}
-        quickActions={quickActions}
-        actionFeedback={state.vehicleActionFeedback}
-        onQuickAction={handleQuickAction}
+        onSelectPage={handleSelectPage}
+        linkTone={linkStatus?.tone === 'neutral' ? 'info' : (linkStatus?.tone ?? 'warn')}
+        linkTitle={linkStatus ? `Link: ${linkStatus.value}` : 'Link state unknown'}
       />
 
-      <div className="workspace">
-        <SidebarRail
-          navItems={navItems}
+      <div className="gs-main">
+        <AppTopbar
           activePage={state.activePage}
-          healthLabel={sidebarHealth.label}
-          metrics={sidebarHealth.metrics}
-          onSelectPage={handleSelectPage}
+          status={headerStatus}
+          quickActions={quickActions}
+          modeOptions={HEADER_MODE_OPTIONS}
+          activeModeId={activeModeId}
+          currentModeLabel={state.vehicle.discovered ? state.vehicle.mode : '--'}
+          modeDisabled={modeDisabled}
+          onQuickAction={(actionId) => void handleQuickAction(actionId)}
         />
 
-        <main className="content">
+        <main className={`gs-content ${isOverviewPage ? 'gs-content-flush' : ''}`}>
           <Suspense fallback={<div className="page-suspense">Loading…</div>}>
           {isParametersPage ? (
             <ParametersPage
@@ -1123,6 +924,8 @@ function App() {
           )}
           </Suspense>
         </main>
+
+        <StatusBar model={statusBarModel} />
       </div>
     </div>
   )

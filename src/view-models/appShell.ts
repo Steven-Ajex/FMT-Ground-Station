@@ -233,3 +233,153 @@ export function buildFooterStatus(state: GroundStationState) {
     state.recorderState,
   ]
 }
+
+/* ------------------------------------------------------------------ */
+/* Unified shell (icon rail + slim header + status bar)                */
+/* ------------------------------------------------------------------ */
+
+export interface HeaderStatusItem {
+  id: 'vehicle' | 'mode' | 'arm' | 'battery' | 'gps' | 'link'
+  label: string
+  value: string
+  tone: 'good' | 'warn' | 'info' | 'neutral'
+  title: string
+}
+
+/** Compact single-row status cluster for the header. Covers the same facts
+ * as buildPrimaryStats (vehicle, link, discovery, mode, arm, battery, gps)
+ * in icon-chip form. */
+export function buildHeaderStatus(state: GroundStationState): HeaderStatusItem[] {
+  const discoveryLabel = formatVehicleDiscoveryLabel(state)
+
+  return [
+    {
+      id: 'vehicle',
+      label: 'Vehicle',
+      value: state.vehicle.discovered ? state.vehicle.vehicleName : 'Searching…',
+      tone: state.vehicle.discovered ? 'good' : 'warn',
+      title: `${discoveryLabel} — heartbeat ${state.vehicle.heartbeatAgeMs} ms`,
+    },
+    {
+      id: 'mode',
+      label: 'Mode',
+      value: state.vehicle.discovered ? state.vehicle.mode : '--',
+      tone: 'info',
+      title: 'Flight mode reported by HEARTBEAT',
+    },
+    {
+      id: 'arm',
+      label: 'Arm',
+      value: state.vehicle.discovered ? state.vehicle.armState : 'UNKNOWN',
+      tone: state.vehicle.armState === 'ARMED' ? 'warn' : 'neutral',
+      title: 'Arm state reported by HEARTBEAT',
+    },
+    {
+      id: 'battery',
+      label: 'Battery',
+      value: state.vehicle.batteryLabel,
+      tone: 'good',
+      title: `Bus ${state.power.voltage.toFixed(1)} V · ${state.power.current.toFixed(1)} A`,
+    },
+    {
+      id: 'gps',
+      label: 'GPS',
+      value: state.vehicle.gpsLabel,
+      tone: 'good',
+      title: `Satellites and fix from GPS_RAW_INT`,
+    },
+    {
+      id: 'link',
+      label: 'Link',
+      value: `${state.vehicle.linkLabel} · ${state.link.sessionState}`,
+      tone:
+        state.link.sessionState === 'connected'
+          ? 'good'
+          : state.link.sessionState === 'connecting'
+            ? 'info'
+            : 'warn',
+      title: `${discoveryLabel} — loss ${state.link.packetLossPercent.toFixed(1)}% · RTT ${state.link.roundTripMs} ms`,
+    },
+  ]
+}
+
+export interface HeaderModeOption {
+  id:
+    | 'mode-manual'
+    | 'mode-stabilize'
+    | 'mode-altitude'
+    | 'mode-position'
+    | 'mode-mission'
+    | 'mode-offboard'
+  label: string
+}
+
+export const HEADER_MODE_OPTIONS: HeaderModeOption[] = [
+  { id: 'mode-manual', label: 'Manual' },
+  { id: 'mode-stabilize', label: 'Stabilize' },
+  { id: 'mode-altitude', label: 'Altitude' },
+  { id: 'mode-position', label: 'Position' },
+  { id: 'mode-mission', label: 'Mission' },
+  { id: 'mode-offboard', label: 'Offboard' },
+]
+
+/** Map the heartbeat mode label to the matching mode quick-action id, or null
+ * when the vehicle is in a mode without a direct shortcut (AUTO RTL, …). */
+export function resolveActiveModeOption(modeLabel: string): HeaderModeOption['id'] | null {
+  switch (modeLabel) {
+    case 'MANUAL':
+      return 'mode-manual'
+    case 'STABILIZED':
+    case 'STABILIZE':
+      return 'mode-stabilize'
+    case 'ALTCTL':
+    case 'ALTITUDE':
+      return 'mode-altitude'
+    case 'POSCTL':
+    case 'POSITION':
+      return 'mode-position'
+    case 'AUTO MISSION':
+    case 'MISSION':
+      return 'mode-mission'
+    case 'OFFBOARD':
+      return 'mode-offboard'
+    default:
+      return null
+  }
+}
+
+export interface StatusBarModel {
+  feedback: {
+    status: 'idle' | 'pending' | 'accepted' | 'rejected' | 'timeout'
+    label: string
+    detail: string
+  }
+  contextLabel: string
+  contextMetrics: { label: string; value: string }[]
+  globalItems: string[]
+}
+
+/** Bottom status bar: action feedback + page context metrics + link facts.
+ * Lives in a fixed layout row so it can never occlude page content. */
+export function buildStatusBarModel(state: GroundStationState): StatusBarModel {
+  const health = buildSidebarHealth(state, countChangedParameters(state))
+
+  return {
+    feedback: {
+      status: state.vehicleActionFeedback.status,
+      label: state.vehicleActionFeedback.label,
+      detail: state.vehicleActionFeedback.detail,
+    },
+    contextLabel: health.label,
+    contextMetrics: health.metrics,
+    globalItems: [
+      `HB ${state.vehicle.heartbeatAgeMs} ms`,
+      `loss ${state.link.packetLossPercent.toFixed(1)}%`,
+      `RTT ${state.link.roundTripMs} ms`,
+      state.link.telemetryStable ? 'transport ok' : `transport ${state.link.sessionState}`,
+      `param ${state.parameterSyncPercent}%`,
+      state.missionSyncLabel,
+      state.recorderState,
+    ],
+  }
+}
