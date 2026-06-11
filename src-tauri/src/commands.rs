@@ -3,6 +3,19 @@ use tauri::State;
 
 use crate::telemetry::{SerialMavlinkRuntime, TcpMavlinkRuntime, UdpMavlinkRuntime};
 
+/// MAV_CMD ids used for COMMAND_LONG quick actions and calibration.
+///
+/// Note: FMT-Firmware implements the Hold quick action via
+/// MAV_CMD_DO_REPOSITION (192), which its `mavgcs.c` maps to FMS_Cmd_Pause.
+/// It is intentionally NOT MAV_CMD_DO_PAUSE_CONTINUE (193) — the firmware
+/// does not handle that command.
+const MAV_CMD_NAV_LAND: u16 = 21;
+const MAV_CMD_NAV_TAKEOFF: u16 = 22;
+const MAV_CMD_DO_REPOSITION: u16 = 192;
+const MAV_CMD_PREFLIGHT_CALIBRATION: u16 = 241;
+const MAV_CMD_COMPONENT_ARM_DISARM: u16 = 400;
+const MAV_CMD_DO_VTOL_TRANSITION: u16 = 3000;
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VehicleActionRequest {
@@ -461,7 +474,7 @@ fn send_vehicle_action_via_transport(
                 sequence,
                 target_system,
                 target_component,
-                400,
+                MAV_CMD_COMPONENT_ARM_DISARM,
                 0,
                 [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
             ),
@@ -469,7 +482,7 @@ fn send_vehicle_action_via_transport(
                 sequence,
                 target_system,
                 target_component,
-                400,
+                MAV_CMD_COMPONENT_ARM_DISARM,
                 0,
                 [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
             ),
@@ -477,7 +490,7 @@ fn send_vehicle_action_via_transport(
                 sequence,
                 target_system,
                 target_component,
-                22,
+                MAV_CMD_NAV_TAKEOFF,
                 0,
                 [0.0, 0.0, 0.0, f32::NAN, f32::NAN, f32::NAN, 20.0],
             ),
@@ -485,7 +498,7 @@ fn send_vehicle_action_via_transport(
                 sequence,
                 target_system,
                 target_component,
-                21,
+                MAV_CMD_NAV_LAND,
                 0,
                 [0.0, 0.0, 0.0, f32::NAN, f32::NAN, f32::NAN, 0.0],
             ),
@@ -493,7 +506,7 @@ fn send_vehicle_action_via_transport(
                 sequence,
                 target_system,
                 target_component,
-                192,
+                MAV_CMD_DO_REPOSITION,
                 0,
                 [0.0, 0.0, 0.0, 0.0, f32::NAN, f32::NAN, f32::NAN],
             ),
@@ -501,7 +514,7 @@ fn send_vehicle_action_via_transport(
                 sequence,
                 target_system,
                 target_component,
-                3000,
+                MAV_CMD_DO_VTOL_TRANSITION,
                 0,
                 [4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
             ),
@@ -509,7 +522,7 @@ fn send_vehicle_action_via_transport(
                 sequence,
                 target_system,
                 target_component,
-                3000,
+                MAV_CMD_DO_VTOL_TRANSITION,
                 0,
                 [3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
             ),
@@ -553,7 +566,7 @@ fn send_calibration_command_via_transport(
             sequence,
             target_system,
             target_component,
-            241,
+            MAV_CMD_PREFLIGHT_CALIBRATION,
             0,
             calibration_axes,
         )
@@ -791,7 +804,7 @@ fn send_vehicle_action(
             sequence,
             target_system,
             target_component,
-            400,
+            MAV_CMD_COMPONENT_ARM_DISARM,
             0,
             [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
         ),
@@ -799,7 +812,7 @@ fn send_vehicle_action(
             sequence,
             target_system,
             target_component,
-            400,
+            MAV_CMD_COMPONENT_ARM_DISARM,
             0,
             [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
         ),
@@ -807,7 +820,7 @@ fn send_vehicle_action(
             sequence,
             target_system,
             target_component,
-            22,
+            MAV_CMD_NAV_TAKEOFF,
             0,
             [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
         ),
@@ -815,7 +828,7 @@ fn send_vehicle_action(
             sequence,
             target_system,
             target_component,
-            21,
+            MAV_CMD_NAV_LAND,
             0,
             [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
         ),
@@ -823,7 +836,7 @@ fn send_vehicle_action(
             sequence,
             target_system,
             target_component,
-            192,
+            MAV_CMD_DO_REPOSITION,
             0,
             [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
         ),
@@ -831,7 +844,7 @@ fn send_vehicle_action(
             sequence,
             target_system,
             target_component,
-            3000,
+            MAV_CMD_DO_VTOL_TRANSITION,
             0,
             [4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
         ),
@@ -839,7 +852,7 @@ fn send_vehicle_action(
             sequence,
             target_system,
             target_component,
-            3000,
+            MAV_CMD_DO_VTOL_TRANSITION,
             0,
             [3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
         ),
@@ -909,7 +922,7 @@ fn send_calibration_command(
         sequence,
         target_system,
         target_component,
-        241,
+        MAV_CMD_PREFLIGHT_CALIBRATION,
         0,
         params,
     );

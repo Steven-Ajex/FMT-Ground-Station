@@ -24,6 +24,17 @@ export type QuickActionId =
   | 'mode-offboard'
 export type VehicleActionBridge = TauriVehicleActionBridge
 
+/* MAV_CMD ids expected back in COMMAND_ACK for quick actions.
+ *
+ * Note: FMT-Firmware implements Hold via MAV_CMD_DO_REPOSITION (192), which
+ * its mavgcs.c maps to FMS_Cmd_Pause. This is intentionally NOT
+ * MAV_CMD_DO_PAUSE_CONTINUE (193) — the firmware does not handle that one. */
+const MAV_CMD_NAV_LAND = 21
+const MAV_CMD_NAV_TAKEOFF = 22
+const MAV_CMD_DO_REPOSITION = 192
+const MAV_CMD_COMPONENT_ARM_DISARM = 400
+const MAV_CMD_DO_VTOL_TRANSITION = 3000
+
 type ActionConfirmation = {
   ackCommandId: number | null
   expectedMode: string | null
@@ -114,7 +125,7 @@ function resolveActionConfirmation(actionId: Exclude<QuickActionId, 'link'>): Ac
   switch (actionId) {
     case 'arm-toggle':
       return {
-        ackCommandId: 400,
+        ackCommandId: MAV_CMD_COMPONENT_ARM_DISARM,
         expectedMode: null,
         expectedArmState: null,
         expectedVtolState: null,
@@ -122,7 +133,7 @@ function resolveActionConfirmation(actionId: Exclude<QuickActionId, 'link'>): Ac
       }
     case 'takeoff':
       return {
-        ackCommandId: 22,
+        ackCommandId: MAV_CMD_NAV_TAKEOFF,
         expectedMode: 'TAKEOFF',
         expectedArmState: null,
         expectedVtolState: null,
@@ -130,7 +141,7 @@ function resolveActionConfirmation(actionId: Exclude<QuickActionId, 'link'>): Ac
       }
     case 'land':
       return {
-        ackCommandId: 21,
+        ackCommandId: MAV_CMD_NAV_LAND,
         expectedMode: 'LAND',
         expectedArmState: null,
         expectedVtolState: null,
@@ -138,7 +149,7 @@ function resolveActionConfirmation(actionId: Exclude<QuickActionId, 'link'>): Ac
       }
     case 'hold':
       return {
-        ackCommandId: 192,
+        ackCommandId: MAV_CMD_DO_REPOSITION,
         expectedMode: 'LOITER',
         expectedArmState: null,
         expectedVtolState: null,
@@ -154,7 +165,7 @@ function resolveActionConfirmation(actionId: Exclude<QuickActionId, 'link'>): Ac
       }
     case 'vtol-transition':
       return {
-        ackCommandId: 3000,
+        ackCommandId: MAV_CMD_DO_VTOL_TRANSITION,
         expectedMode: null,
         expectedArmState: null,
         expectedVtolState: 'Fixwing',
@@ -162,7 +173,7 @@ function resolveActionConfirmation(actionId: Exclude<QuickActionId, 'link'>): Ac
       }
     case 'vtol-retransition':
       return {
-        ackCommandId: 3000,
+        ackCommandId: MAV_CMD_DO_VTOL_TRANSITION,
         expectedMode: null,
         expectedArmState: null,
         expectedVtolState: 'Multicopter',
