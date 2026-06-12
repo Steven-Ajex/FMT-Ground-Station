@@ -51,6 +51,9 @@ interface MissionGeoMapProps {
   onHoverWaypointAction?: (actionId: MissionWaypointActionId, waypointId: string) => void
   selectableWaypoints?: boolean
   planningEnabled?: boolean
+  guidedEnabled?: boolean
+  guidedTarget?: { lat: number; lon: number } | null
+  onGuidedPick?: (lat: number, lon: number, screenX: number, screenY: number) => void
   onAddWaypointAt?: (afterWaypointId: string, lat: number, lon: number) => void
   onMoveWaypointTo?: (waypointId: string, lat: number, lon: number) => void
   onMoveWaypointSelectionTo?: (waypointIds: string[], lat: number, lon: number) => void
@@ -693,6 +696,9 @@ export function MissionGeoMap({
   onHoverWaypointAction,
   selectableWaypoints = false,
   planningEnabled = false,
+  guidedEnabled = false,
+  guidedTarget = null,
+  onGuidedPick,
   onAddWaypointAt,
   onMoveWaypointTo,
   onMoveWaypointSelectionTo,
@@ -716,6 +722,9 @@ export function MissionGeoMap({
   const stateRef = useRef(state)
   const selectedWaypointIdsRef = useRef(selectedWaypointIds)
   const planningEnabledRef = useRef(planningEnabled)
+  const guidedEnabledRef = useRef(guidedEnabled)
+  const onGuidedPickRef = useRef(onGuidedPick)
+  const guidedMarkerRef = useRef<maplibregl.Marker | null>(null)
   const planningModeRef = useRef<PlanningMode>('browse')
   const selectedWaypointIdRef = useRef(selectedWaypointId)
   const onSelectWaypointRef = useRef(onSelectWaypoint)
@@ -803,6 +812,14 @@ export function MissionGeoMap({
   useEffect(() => {
     planningEnabledRef.current = planningEnabled
   }, [planningEnabled])
+
+  useEffect(() => {
+    guidedEnabledRef.current = guidedEnabled
+  }, [guidedEnabled])
+
+  useEffect(() => {
+    onGuidedPickRef.current = onGuidedPick
+  }, [onGuidedPick])
 
   useEffect(() => {
     planningModeRef.current = planningMode
@@ -1222,11 +1239,27 @@ export function MissionGeoMap({
       })
 
       map.on('click', (event) => {
-        if (!planningEnabledRef.current) {
+        if (suppressMapClickRef.current) {
           return
         }
 
-        if (suppressMapClickRef.current) {
+        // Guided "fly to here" works independently of mission planning mode.
+        if (guidedEnabledRef.current && onGuidedPickRef.current) {
+          const onWaypoint = map.queryRenderedFeatures(event.point, {
+            layers: ['mission-waypoints-circle'],
+          })
+          if (onWaypoint.length === 0) {
+            onGuidedPickRef.current(
+              event.lngLat.lat,
+              event.lngLat.lng,
+              event.point.x,
+              event.point.y,
+            )
+            return
+          }
+        }
+
+        if (!planningEnabledRef.current) {
           return
         }
 
@@ -1351,6 +1384,34 @@ export function MissionGeoMap({
 
   useEffect(() => {
     const map = mapRef.current
+    if (!map) {
+      return
+    }
+
+    if (!guidedTarget) {
+      guidedMarkerRef.current?.remove()
+      guidedMarkerRef.current = null
+      return
+    }
+
+    if (!guidedMarkerRef.current) {
+      const element = document.createElement('div')
+      element.className = 'mission-geo-map-guided-target'
+      guidedMarkerRef.current = new maplibregl.Marker({ element, anchor: 'center' })
+        .setLngLat([guidedTarget.lon, guidedTarget.lat])
+        .addTo(map)
+    } else {
+      guidedMarkerRef.current.setLngLat([guidedTarget.lon, guidedTarget.lat])
+    }
+
+    return () => {
+      guidedMarkerRef.current?.remove()
+      guidedMarkerRef.current = null
+    }
+  }, [guidedTarget])
+
+  useEffect(() => {
+    const map = mapRef.current
     if (!map?.isStyleLoaded()) {
       return
     }
@@ -1358,7 +1419,7 @@ export function MissionGeoMap({
     map.getCanvas().style.cursor =
       draggingWaypointRef.current
         ? 'grabbing'
-        : planningEnabled && planningMode !== 'browse'
+        : (planningEnabled && planningMode !== 'browse') || guidedEnabled
           ? 'crosshair'
           : ''
 

@@ -60,6 +60,7 @@ describe('createVehicleActionRuntime', () => {
   it('sends arm toggle actions and waits for vehicle confirmation', async () => {
     const bridge: VehicleActionBridge = {
       send: vi.fn().mockResolvedValue(undefined),
+      sendReposition: vi.fn().mockResolvedValue(undefined),
     }
     const harness = createStateHarness()
     const runtime = createVehicleActionRuntime({
@@ -84,6 +85,7 @@ describe('createVehicleActionRuntime', () => {
   it('records a warning when the vehicle action bridge rejects the command', async () => {
     const bridge: VehicleActionBridge = {
       send: vi.fn().mockRejectedValue(new Error('command transport unavailable')),
+      sendReposition: vi.fn().mockResolvedValue(undefined),
     }
     const harness = createStateHarness()
     const runtime = createVehicleActionRuntime({
@@ -103,6 +105,7 @@ describe('createVehicleActionRuntime', () => {
   it('sends takeoff and mode actions through the vehicle action bridge', async () => {
     const bridge: VehicleActionBridge = {
       send: vi.fn().mockResolvedValue(undefined),
+      sendReposition: vi.fn().mockResolvedValue(undefined),
     }
     const harness = createStateHarness()
     const runtime = createVehicleActionRuntime({
@@ -129,6 +132,7 @@ describe('createVehicleActionRuntime', () => {
   it('sends vtol transition and waits for VTOL state confirmation', async () => {
     const bridge: VehicleActionBridge = {
       send: vi.fn().mockResolvedValue(undefined),
+      sendReposition: vi.fn().mockResolvedValue(undefined),
     }
     const harness = createStateHarness()
     harness.setState((state) => seedVtolReadyState(state))
@@ -153,6 +157,7 @@ describe('createVehicleActionRuntime', () => {
   it('sends vtol retransition and waits for multicopter confirmation', async () => {
     const bridge: VehicleActionBridge = {
       send: vi.fn().mockResolvedValue(undefined),
+      sendReposition: vi.fn().mockResolvedValue(undefined),
     }
     const harness = createStateHarness()
     harness.setState((state) => {
@@ -189,6 +194,7 @@ describe('createVehicleActionRuntime', () => {
   it('marks matching command acknowledgements as accepted', async () => {
     const bridge: VehicleActionBridge = {
       send: vi.fn().mockResolvedValue(undefined),
+      sendReposition: vi.fn().mockResolvedValue(undefined),
     }
     const harness = createStateHarness()
     const runtime = createVehicleActionRuntime({
@@ -207,6 +213,7 @@ describe('createVehicleActionRuntime', () => {
   it('keeps vtol transition pending after ACK until the VTOL state changes', async () => {
     const bridge: VehicleActionBridge = {
       send: vi.fn().mockResolvedValue(undefined),
+      sendReposition: vi.fn().mockResolvedValue(undefined),
     }
     const harness = createStateHarness()
     harness.setState((state) => seedVtolReadyState(state))
@@ -226,6 +233,7 @@ describe('createVehicleActionRuntime', () => {
   it('blocks vtol transition until override and capability conditions are satisfied', async () => {
     const bridge: VehicleActionBridge = {
       send: vi.fn().mockResolvedValue(undefined),
+      sendReposition: vi.fn().mockResolvedValue(undefined),
     }
     const harness = createStateHarness()
     const runtime = createVehicleActionRuntime({
@@ -272,6 +280,7 @@ describe('createVehicleActionRuntime', () => {
   it('marks mode actions accepted after matching heartbeat state transitions', async () => {
     const bridge: VehicleActionBridge = {
       send: vi.fn().mockResolvedValue(undefined),
+      sendReposition: vi.fn().mockResolvedValue(undefined),
     }
     const harness = createStateHarness()
     const runtime = createVehicleActionRuntime({
@@ -290,6 +299,7 @@ describe('createVehicleActionRuntime', () => {
   it('allows mission mode from DISARMED so arming can trigger mission execution', async () => {
     const bridge: VehicleActionBridge = {
       send: vi.fn().mockResolvedValue(undefined),
+      sendReposition: vi.fn().mockResolvedValue(undefined),
     }
     const harness = createStateHarness()
     harness.setState((state) => ({
@@ -327,6 +337,7 @@ describe('createVehicleActionRuntime', () => {
   it('still blocks mission mode when the mission has not been staged', async () => {
     const bridge: VehicleActionBridge = {
       send: vi.fn().mockResolvedValue(undefined),
+      sendReposition: vi.fn().mockResolvedValue(undefined),
     }
     const harness = createStateHarness()
     harness.setState((state) => ({
@@ -363,6 +374,7 @@ describe('createVehicleActionRuntime', () => {
   it('allows mission mode when already armed with a synchronized mission', async () => {
     const bridge: VehicleActionBridge = {
       send: vi.fn().mockResolvedValue(undefined),
+      sendReposition: vi.fn().mockResolvedValue(undefined),
     }
     const harness = createStateHarness()
     harness.setState((state) => ({
@@ -400,6 +412,7 @@ describe('createVehicleActionRuntime', () => {
   it('marks land accepted after matching heartbeat mode transitions even without command ack', async () => {
     const bridge: VehicleActionBridge = {
       send: vi.fn().mockResolvedValue(undefined),
+      sendReposition: vi.fn().mockResolvedValue(undefined),
     }
     const harness = createStateHarness()
     const runtime = createVehicleActionRuntime({
@@ -418,6 +431,7 @@ describe('createVehicleActionRuntime', () => {
   it('marks hold accepted after matching loiter mode transitions even without command ack', async () => {
     const bridge: VehicleActionBridge = {
       send: vi.fn().mockResolvedValue(undefined),
+      sendReposition: vi.fn().mockResolvedValue(undefined),
     }
     const harness = createStateHarness()
     const runtime = createVehicleActionRuntime({
@@ -436,6 +450,7 @@ describe('createVehicleActionRuntime', () => {
   it('marks return accepted after matching RTL mode transitions', async () => {
     const bridge: VehicleActionBridge = {
       send: vi.fn().mockResolvedValue(undefined),
+      sendReposition: vi.fn().mockResolvedValue(undefined),
     }
     const harness = createStateHarness()
     const runtime = createVehicleActionRuntime({
@@ -454,6 +469,7 @@ describe('createVehicleActionRuntime', () => {
   it('marks vtol transition accepted after fixwing confirmation', async () => {
     const bridge: VehicleActionBridge = {
       send: vi.fn().mockResolvedValue(undefined),
+      sendReposition: vi.fn().mockResolvedValue(undefined),
     }
     const harness = createStateHarness()
     harness.setState((state) => seedVtolReadyState(state))
@@ -474,6 +490,7 @@ describe('createVehicleActionRuntime', () => {
   it('blocks retransition when the vehicle is already in multicopter mode', async () => {
     const bridge: VehicleActionBridge = {
       send: vi.fn().mockResolvedValue(undefined),
+      sendReposition: vi.fn().mockResolvedValue(undefined),
     }
     const harness = createStateHarness()
     harness.setState((state) => ({
@@ -506,6 +523,7 @@ describe('createVehicleActionRuntime', () => {
 
     const bridge: VehicleActionBridge = {
       send: vi.fn().mockResolvedValue(undefined),
+      sendReposition: vi.fn().mockResolvedValue(undefined),
     }
     const harness = createStateHarness()
     const runtime = createVehicleActionRuntime({
@@ -526,6 +544,7 @@ describe('createVehicleActionRuntime', () => {
 
     const bridge: VehicleActionBridge = {
       send: vi.fn().mockResolvedValue(undefined),
+      sendReposition: vi.fn().mockResolvedValue(undefined),
     }
     const harness = createStateHarness()
     const runtime = createVehicleActionRuntime({
@@ -555,6 +574,7 @@ describe('createVehicleActionRuntime', () => {
 
     const bridge: VehicleActionBridge = {
       send: vi.fn().mockResolvedValue(undefined),
+      sendReposition: vi.fn().mockResolvedValue(undefined),
     }
     const harness = createStateHarness()
     harness.setState((state) => ({
@@ -580,5 +600,83 @@ describe('createVehicleActionRuntime', () => {
     )
     expect(harness.getState().console.ackState).toBe('ok')
     expect(harness.getState().timeline[0]?.text).toBe('Vehicle confirmation delayed: Arm')
+  })
+})
+
+describe('createVehicleActionRuntime reposition (guided flight)', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  function armedHarness() {
+    const harness = createStateHarness()
+    harness.setState((state) => ({
+      ...state,
+      vehicle: { ...state.vehicle, armState: 'ARMED' },
+    }))
+    return harness
+  }
+
+  it('dispatches a reposition with DO_REPOSITION ack expectation when armed', async () => {
+    const harness = armedHarness()
+    const bridge: VehicleActionBridge = {
+      send: vi.fn().mockResolvedValue(undefined),
+      sendReposition: vi.fn().mockResolvedValue(undefined),
+    }
+    const runtime = createVehicleActionRuntime({ bridge, ...harness })
+
+    await runtime.reposition(47.1, 8.5, 30)
+
+    expect(bridge.sendReposition).toHaveBeenCalledWith({ lat: 47.1, lon: 8.5, alt: 30 })
+    const feedback = harness.getState().vehicleActionFeedback
+    expect(feedback.status).toBe('pending')
+    expect(feedback.actionId).toBe('reposition')
+    expect(feedback.ackCommandId).toBe(192)
+    expect(feedback.expectedMode).toBe('MISSION')
+  })
+
+  it('accepts the reposition when the vehicle ACKs DO_REPOSITION', async () => {
+    const harness = armedHarness()
+    const bridge: VehicleActionBridge = {
+      send: vi.fn().mockResolvedValue(undefined),
+      sendReposition: vi.fn().mockResolvedValue(undefined),
+    }
+    const runtime = createVehicleActionRuntime({ bridge, ...harness })
+
+    await runtime.reposition(47.1, 8.5, 30)
+    runtime.handleCommandAck(192, 0)
+
+    expect(harness.getState().vehicleActionFeedback.status).toBe('accepted')
+  })
+
+  it('rejects when the vehicle is not armed', async () => {
+    const harness = createStateHarness() // discovered but DISARMED
+    const bridge: VehicleActionBridge = {
+      send: vi.fn().mockResolvedValue(undefined),
+      sendReposition: vi.fn().mockResolvedValue(undefined),
+    }
+    const runtime = createVehicleActionRuntime({ bridge, ...harness })
+
+    await runtime.reposition(47.1, 8.5, 30)
+
+    expect(bridge.sendReposition).not.toHaveBeenCalled()
+    const feedback = harness.getState().vehicleActionFeedback
+    expect(feedback.status).toBe('rejected')
+    expect(feedback.detail).toContain('Arm')
+  })
+
+  it('times out when no acknowledgement arrives', async () => {
+    vi.useFakeTimers()
+    const harness = armedHarness()
+    const bridge: VehicleActionBridge = {
+      send: vi.fn().mockResolvedValue(undefined),
+      sendReposition: vi.fn().mockResolvedValue(undefined),
+    }
+    const runtime = createVehicleActionRuntime({ bridge, ...harness })
+
+    await runtime.reposition(47.1, 8.5, 30)
+    await vi.advanceTimersByTimeAsync(8000)
+
+    expect(harness.getState().vehicleActionFeedback.status).toBe('timeout')
   })
 })

@@ -11,8 +11,16 @@ import {
   shortestAngleDelta,
 } from '../view-models/overview'
 
+interface GuidedTarget {
+  lat: number
+  lon: number
+  screenX: number
+  screenY: number
+}
+
 interface OverviewPageProps {
   state: GroundStationState
+  onReposition?: (lat: number, lon: number, alt: number) => void
 }
 
 interface OverviewDisplayFlightState {
@@ -56,7 +64,31 @@ function hasSettledDisplayFlightState(
   )
 }
 
-export function OverviewPage({ state }: OverviewPageProps) {
+export function OverviewPage({ state, onReposition }: OverviewPageProps) {
+  const guidedAvailable =
+    state.link.vehicleDiscoveryState === 'discovered' && state.vehicle.armState === 'ARMED'
+  const [guidedTarget, setGuidedTarget] = useState<GuidedTarget | null>(null)
+  const [guidedAltDraft, setGuidedAltDraft] = useState('')
+
+  /* drop any in-progress target the moment the vehicle becomes ineligible —
+   * derived at render time so no effect/cascading re-render is needed */
+  const activeGuidedTarget = guidedAvailable ? guidedTarget : null
+
+  const handleGuidedPick = (lat: number, lon: number, screenX: number, screenY: number) => {
+    const defaultAlt = Math.max(0, Math.round(state.flight.relativeAltitude))
+    setGuidedAltDraft(String(defaultAlt > 0 ? defaultAlt : 20))
+    setGuidedTarget({ lat, lon, screenX, screenY })
+  }
+
+  const handleGuidedConfirm = () => {
+    if (!guidedTarget || !onReposition) {
+      return
+    }
+    const alt = Number.parseFloat(guidedAltDraft)
+    onReposition(guidedTarget.lat, guidedTarget.lon, Number.isFinite(alt) ? alt : 0)
+    setGuidedTarget(null)
+  }
+
   const rawDisplayFlight = useMemo(() => buildOverviewDisplayFlightState(state), [state])
   const [displayFlight, setDisplayFlight] = useState<OverviewDisplayFlightState>(rawDisplayFlight)
   const displayFlightRef = useRef(displayFlight)
@@ -230,7 +262,55 @@ export function OverviewPage({ state }: OverviewPageProps) {
           showControls={false}
           showSourceBadge={false}
           showNavigationControl={false}
+          guidedEnabled={guidedAvailable && Boolean(onReposition)}
+          guidedTarget={activeGuidedTarget}
+          onGuidedPick={handleGuidedPick}
         />
+
+        {guidedAvailable ? (
+          <div className="overview-guided-hint" role="note">
+            Tap the map to fly there
+          </div>
+        ) : null}
+
+        {activeGuidedTarget ? (
+          <div
+            className={`overview-guided-popover ${activeGuidedTarget.screenY < 180 ? 'overview-guided-popover-below' : ''}`}
+            style={{ left: `${activeGuidedTarget.screenX}px`, top: `${activeGuidedTarget.screenY}px` }}
+            role="dialog"
+            aria-label="Confirm fly to point"
+          >
+            <p className="overview-guided-coords">
+              {activeGuidedTarget.lat.toFixed(6)}, {activeGuidedTarget.lon.toFixed(6)}
+            </p>
+            <label className="overview-guided-alt">
+              <span>Altitude (rel, m)</span>
+              <input
+                type="number"
+                inputMode="decimal"
+                value={guidedAltDraft}
+                onChange={(event) => setGuidedAltDraft(event.target.value)}
+                autoFocus
+              />
+            </label>
+            <div className="overview-guided-actions">
+              <button
+                type="button"
+                className="overview-guided-cancel"
+                onClick={() => setGuidedTarget(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="overview-guided-confirm"
+                onClick={handleGuidedConfirm}
+              >
+                Fly here
+              </button>
+            </div>
+          </div>
+        ) : null}
       </div>
     </section>
   )

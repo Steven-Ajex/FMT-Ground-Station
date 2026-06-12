@@ -5009,3 +5009,140 @@
     display: none;
   }
 }
+
+/* ==================================================================== */
+/* Guided "fly to here" on the flight view                              */
+/* ==================================================================== */
+
+.mission-geo-map-guided-target {
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 50%;
+  border: 2px solid var(--accent-info);
+  background: rgba(34, 211, 238, 0.25);
+  box-shadow: 0 0 0 4px rgba(34, 211, 238, 0.18);
+  cursor: pointer;
+}
+
+.mission-geo-map-guided-target::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 0.4rem;
+  height: 0.4rem;
+  border-radius: 50%;
+  background: var(--accent-info);
+}
+
+.overview-guided-hint {
+  position: absolute;
+  bottom: 1.4rem;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 4;
+  padding: 0.4rem 0.9rem;
+  border-radius: 999px;
+  border: 1px solid rgba(34, 211, 238, 0.4);
+  background: rgba(7, 16, 29, 0.82);
+  backdrop-filter: blur(12px);
+  color: var(--text-0);
+  font-size: 0.78rem;
+  letter-spacing: 0.01em;
+  pointer-events: none;
+}
+
+.overview-guided-popover {
+  position: absolute;
+  z-index: 12;
+  transform: translate(-50%, calc(-100% - 0.9rem));
+  width: 14rem;
+  padding: 0.75rem 0.8rem 0.7rem;
+  border-radius: 0.8rem;
+  border: 1px solid rgba(34, 211, 238, 0.38);
+  background: rgba(11, 18, 32, 0.95);
+  backdrop-filter: blur(16px) saturate(1.1);
+  box-shadow: 0 24px 60px rgba(2, 6, 23, 0.5);
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.overview-guided-popover::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: -0.5rem;
+  width: 0.9rem;
+  height: 0.9rem;
+  transform: translateX(-50%) rotate(45deg);
+  background: rgba(11, 18, 32, 0.95);
+  border-right: 1px solid rgba(34, 211, 238, 0.38);
+  border-bottom: 1px solid rgba(34, 211, 238, 0.38);
+}
+
+.overview-guided-coords {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--text-1);
+}
+
+.overview-guided-alt {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.72rem;
+  color: var(--text-1);
+}
+
+.overview-guided-alt input {
+  padding: 0.35rem 0.5rem;
+  border-radius: 0.5rem;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: rgba(30, 41, 59, 0.7);
+  color: var(--text-0);
+  font: inherit;
+}
+
+.overview-guided-actions {
+  display: grid;
+  grid-template-columns: 1fr 1.4fr;
+  gap: 0.5rem;
+}
+
+.overview-guided-actions button {
+  padding: 0.4rem 0.6rem;
+  border-radius: 0.55rem;
+  border: 1px solid transparent;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.overview-guided-cancel {
+  color: var(--text-0);
+  border-color: rgba(148, 163, 184, 0.35);
+  background: rgba(30, 41, 59, 0.65);
+}
+
+.overview-guided-confirm {
+  color: #04121d;
+  background: linear-gradient(135deg, var(--accent-info), var(--accent-link));
+}
+
+.overview-guided-confirm:hover {
+  filter: brightness(1.12);
+}
+
+.overview-guided-popover-below {
+  transform: translate(-50%, 0.9rem);
+}
+
+.overview-guided-popover-below::after {
+  top: -0.5rem;
+  bottom: auto;
+  border: 0;
+  border-left: 1px solid rgba(34, 211, 238, 0.38);
+  border-top: 1px solid rgba(34, 211, 238, 0.38);
+}

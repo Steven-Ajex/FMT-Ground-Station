@@ -227,6 +227,15 @@ function resolveActionConfirmation(actionId: Exclude<QuickActionId, 'link'>): Ac
         expectedVtolState: null,
         acceptOnAck: true,
       }
+    default:
+      /* guided reposition and any future ack-confirmed action accept on ACK */
+      return {
+        ackCommandId: null,
+        expectedMode: null,
+        expectedArmState: null,
+        expectedVtolState: null,
+        acceptOnAck: true,
+      }
   }
 }
 
@@ -359,6 +368,162 @@ export function createVehicleActionRuntime({
   let requestCounter = 0
 
   return {
+    async reposition(lat: number, lon: number, alt: number) {
+      const state = getState()
+      const label = 'Fly to point'
+
+      const failure =
+        state.link.sessionState !== 'connected'
+          ? 'Primary telemetry link is not connected yet.'
+          : state.link.vehicleDiscoveryState !== 'discovered'
+            ? 'Vehicle heartbeat has not been discovered yet.'
+            : state.vehicle.armState !== 'ARMED'
+              ? 'Arm and take off before commanding a guided reposition.'
+              : state.mission.waypoints.length > 0 &&
+                  (state.missionTransfer.active || state.mission.syncState === 'pending')
+                ? 'Mission transfer is active. Wait for it to finish before repositioning.'
+                : null
+
+      const now = makeTimeLabel(new Date())
+
+      if (failure) {
+        setState((current) => ({
+          ...current,
+          vehicleActionFeedback: {
+            status: 'rejected',
+            actionId: 'reposition',
+            label,
+            detail: failure,
+            updatedAt: now,
+            ackCommandId: null,
+            expectedMode: null,
+            expectedArmState: null,
+            expectedVtolState: null,
+            requestId: current.vehicleActionFeedback.requestId,
+          },
+          console: {
+            ...current.console,
+            ackState: 'idle',
+            logs: [
+              {
+                id: `reposition-blocked-${Date.now()}`,
+                time: now,
+                level: 'warn' as const,
+                source: 'action',
+                text: `Guided reposition blocked: ${failure}`,
+              },
+              ...current.console.logs,
+            ].slice(0, 8),
+          },
+        }))
+        return
+      }
+
+      const requestId = ++requestCounter
+      const detail = `Lat ${lat.toFixed(6)}, Lon ${lon.toFixed(6)}, Alt ${alt.toFixed(0)} m (relative).`
+      void debugRuntimeLog(
+        `[vehicle-action] reposition lat=${lat} lon=${lon} alt=${alt} requestId=${requestId}`,
+      )
+
+      setState((current) => ({
+        ...current,
+        link: { ...current.link, ackPending: current.link.ackPending + 1 },
+        vehicleActionFeedback: {
+          status: 'pending',
+          actionId: 'reposition',
+          label,
+          detail: `Commanding flight to ${detail}`,
+          updatedAt: now,
+          ackCommandId: MAV_CMD_DO_REPOSITION,
+          expectedMode: 'MISSION',
+          expectedArmState: null,
+          expectedVtolState: null,
+          requestId,
+        },
+        console: {
+          ...current.console,
+          lastCommand: 'vehicle reposition',
+          ackState: 'pending',
+          logs: [
+            {
+              id: `reposition-dispatch-${Date.now()}`,
+              time: now,
+              level: 'info' as const,
+              source: 'action',
+              text: `Dispatching guided reposition — ${detail}`,
+            },
+            ...current.console.logs,
+          ].slice(0, 8),
+        },
+      }))
+
+      try {
+        await resolvedBridge.sendReposition({ lat, lon, alt })
+
+        setTimeout(() => {
+          setState((current) => {
+            if (
+              current.vehicleActionFeedback.status !== 'pending' ||
+              current.vehicleActionFeedback.requestId !== requestId
+            ) {
+              return current
+            }
+
+            return {
+              ...current,
+              link: { ...current.link, ackPending: Math.max(0, current.link.ackPending - 1) },
+              vehicleActionFeedback: {
+                ...current.vehicleActionFeedback,
+                status: 'timeout',
+                detail: 'Timed out waiting for the vehicle to accept the reposition command.',
+                updatedAt: makeTimeLabel(new Date()),
+              },
+              console: {
+                ...current.console,
+                ackState: 'idle',
+                logs: [
+                  {
+                    id: `reposition-timeout-${Date.now()}`,
+                    time: makeTimeLabel(new Date()),
+                    level: 'warn' as const,
+                    source: 'action',
+                    text: 'Guided reposition timed out waiting for acknowledgement.',
+                  },
+                  ...current.console.logs,
+                ].slice(0, 8),
+              },
+            }
+          })
+        }, 8000)
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'reposition failed'
+        setState((current) => ({
+          ...current,
+          link: { ...current.link, ackPending: Math.max(0, current.link.ackPending - 1) },
+          vehicleActionFeedback: {
+            ...current.vehicleActionFeedback,
+            status: 'rejected',
+            detail: `Reposition dispatch failed: ${message}`,
+            updatedAt: makeTimeLabel(new Date()),
+          },
+          console: {
+            ...current.console,
+            ackState: 'idle',
+            logs: [
+              {
+                id: `reposition-fail-${Date.now()}`,
+                time: makeTimeLabel(new Date()),
+                level: 'warn' as const,
+                source: 'action',
+                text: `Guided reposition failed: ${message}`,
+              },
+              ...current.console.logs,
+            ].slice(0, 8),
+          },
+        }))
+      }
+    },
+
     async execute(actionId: QuickActionId) {
       if (actionId === 'link') {
         return

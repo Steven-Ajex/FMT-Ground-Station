@@ -25,6 +25,14 @@ pub struct VehicleActionRequest {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct RepositionRequest {
+    pub lat: f64,
+    pub lon: f64,
+    pub alt: f64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ConsoleCommandRequest {
     pub command: String,
 }
@@ -274,6 +282,40 @@ pub fn mission_ack_send(
     serial_runtime: State<'_, SerialMavlinkRuntime>,
 ) -> Result<(), String> {
     send_mission_ack_via_transport(&udp_runtime, &tcp_runtime, &serial_runtime, request)
+}
+
+#[tauri::command]
+pub fn reposition_send(
+    request: RepositionRequest,
+    udp_runtime: State<'_, UdpMavlinkRuntime>,
+    tcp_runtime: State<'_, TcpMavlinkRuntime>,
+    serial_runtime: State<'_, SerialMavlinkRuntime>,
+) -> Result<(), String> {
+    if !request.lat.is_finite() || !request.lon.is_finite() || !request.alt.is_finite() {
+        return Err("reposition target must be a finite coordinate".into());
+    }
+
+    send_targeted_frame_via_transport(
+        &udp_runtime,
+        &tcp_runtime,
+        &serial_runtime,
+        |target_system, target_component, sequence| {
+            encode_reposition_command_int_frame(
+                sequence,
+                target_system,
+                target_component,
+                request.lat,
+                request.lon,
+                request.alt as f32,
+            )
+        },
+    )
+    .inspect(|_| {
+        eprintln!(
+            "[tauri] reposition_send delivered lat={} lon={} alt={}",
+            request.lat, request.lon, request.alt
+        );
+    })
 }
 
 #[tauri::command]
@@ -1566,6 +1608,51 @@ fn scaled_coordinate_to_i32(value: f64, scale: f64, label: &str) -> Result<i32, 
     Ok(scaled as i32)
 }
 
+/// Encode MAV_CMD_DO_REPOSITION (192) as a COMMAND_INT (msg 75) for
+/// point-and-click guided flight. FMT-Firmware's COMMAND_INT handler treats
+/// a reposition with no ongoing mission as a single NAV_WAYPOINT at the given
+/// lat/lon and relative altitude, then switches to Mission mode.
+fn encode_reposition_command_int_frame(
+    sequence: u8,
+    target_system: u8,
+    target_component: u8,
+    lat: f64,
+    lon: f64,
+    alt: f32,
+) -> Vec<u8> {
+    const MAVLINK_MSG_ID_COMMAND_INT: u8 = 75;
+    const MAVLINK_COMMAND_INT_CRC_EXTRA: u8 = 158;
+    const MAV_FRAME_GLOBAL_RELATIVE_ALT_INT: u8 = 6;
+
+    // coordinates are validated for finiteness before this is called; clamp
+    // the scaled value into i32 range as a defensive measure.
+    let lat_scaled = (lat * 1e7).round().clamp(i32::MIN as f64, i32::MAX as f64) as i32;
+    let lon_scaled = (lon * 1e7).round().clamp(i32::MIN as f64, i32::MAX as f64) as i32;
+
+    let mut payload = Vec::with_capacity(35);
+    // param1 = ground speed (-1 keeps the vehicle default), param2..4 unused.
+    payload.extend_from_slice(&(-1.0f32).to_le_bytes());
+    payload.extend_from_slice(&0.0f32.to_le_bytes());
+    payload.extend_from_slice(&0.0f32.to_le_bytes());
+    payload.extend_from_slice(&f32::NAN.to_le_bytes());
+    payload.extend_from_slice(&lat_scaled.to_le_bytes());
+    payload.extend_from_slice(&lon_scaled.to_le_bytes());
+    payload.extend_from_slice(&alt.to_le_bytes());
+    payload.extend_from_slice(&MAV_CMD_DO_REPOSITION.to_le_bytes());
+    payload.push(target_system);
+    payload.push(target_component);
+    payload.push(MAV_FRAME_GLOBAL_RELATIVE_ALT_INT);
+    payload.push(0); // current
+    payload.push(0); // autocontinue
+
+    encode_mavlink_v1_frame(
+        sequence,
+        MAVLINK_MSG_ID_COMMAND_INT,
+        MAVLINK_COMMAND_INT_CRC_EXTRA,
+        payload,
+    )
+}
+
 fn encode_mavlink_v1_frame(sequence: u8, message_id: u8, crc_extra: u8, payload: Vec<u8>) -> Vec<u8> {
     const MAVLINK_V1_MAGIC: u8 = 0xfe;
     const GCS_SYSTEM_ID: u8 = 255;
@@ -1610,7 +1697,8 @@ mod tests {
         send_parameter_request_list, send_parameter_request_read, send_parameter_set,
         ConsoleCommandRequest, ManualControlRequest, MissionCountRequest, MissionItemIntRequest,
         ParameterReadRequest, ParameterSetRequest, VehicleActionRequest,
-        encode_command_long_frame, encode_manual_control_frame, encode_serial_control_frame,
+        encode_command_long_frame, encode_manual_control_frame,
+        encode_reposition_command_int_frame, encode_serial_control_frame,
         encode_set_mode_frame, encode_mission_ack_frame, encode_mission_count_frame,
         encode_mission_item_int_frame, encode_mission_request_int_frame,
         encode_mission_request_list_frame, scale_axis_signed, scale_axis_throttle,
@@ -1730,6 +1818,30 @@ mod tests {
       assert_eq!(u16::from_le_bytes([frame[34], frame[35]]), 241);
       assert_eq!(frame[36], 12);
       assert_eq!(frame[37], 34);
+    }
+
+    #[test]
+    fn encodes_reposition_as_command_int_relative_alt() {
+      let frame = encode_reposition_command_int_frame(9, 7, 1, 47.397_742, 8.545_594, 25.0);
+
+      // v1 header: magic, len, seq, sysid, compid, msgid
+      assert_eq!(frame[0], 0xfe);
+      assert_eq!(frame[1], 35); // COMMAND_INT payload length
+      assert_eq!(frame[5], 75); // COMMAND_INT message id
+
+      let payload = &frame[6..6 + 35];
+      // param1 = -1 (default speed)
+      assert_eq!(f32::from_le_bytes(payload[0..4].try_into().unwrap()), -1.0);
+      // x = lat * 1e7, y = lon * 1e7
+      assert_eq!(i32::from_le_bytes(payload[16..20].try_into().unwrap()), 473_977_420);
+      assert_eq!(i32::from_le_bytes(payload[20..24].try_into().unwrap()), 85_455_940);
+      // z = relative altitude
+      assert_eq!(f32::from_le_bytes(payload[24..28].try_into().unwrap()), 25.0);
+      // command = DO_REPOSITION (192)
+      assert_eq!(u16::from_le_bytes(payload[28..30].try_into().unwrap()), 192);
+      assert_eq!(payload[30], 7); // target system
+      assert_eq!(payload[31], 1); // target component
+      assert_eq!(payload[32], 6); // MAV_FRAME_GLOBAL_RELATIVE_ALT_INT
     }
 
     #[test]

@@ -463,6 +463,10 @@ function App() {
     }))
   }
 
+  const handleReposition = (lat: number, lon: number, alt: number) => {
+    void vehicleActionRuntime.reposition(lat, lon, alt)
+  }
+
   const handleActivateLink = (linkLabel: string) => {
     userDisconnectedRef.current = false
     groundStationStore.setState((current) => ({
@@ -920,7 +924,7 @@ function App() {
               onDisconnect={disconnectPrimaryLink}
             />
           ) : (
-            <OverviewPage state={state} />
+            <OverviewPage state={state} onReposition={handleReposition} />
           )}
           </Suspense>
         </main>

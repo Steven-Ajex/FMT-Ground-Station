@@ -1,4 +1,7 @@
-import { TAURI_VEHICLE_ACTION_SEND_COMMAND } from './tauriCommands'
+import {
+  TAURI_REPOSITION_SEND_COMMAND,
+  TAURI_VEHICLE_ACTION_SEND_COMMAND,
+} from './tauriCommands'
 import { resolveInvoke, type TauriInvoke } from './tauriRuntime'
 
 export interface VehicleActionRequest {
@@ -20,8 +23,15 @@ export interface VehicleActionRequest {
   label: string
 }
 
+export interface RepositionRequest {
+  lat: number
+  lon: number
+  alt: number
+}
+
 export interface TauriVehicleActionBridge {
   send: (request: VehicleActionRequest) => Promise<void>
+  sendReposition: (request: RepositionRequest) => Promise<void>
 }
 
 export function createTauriVehicleActionBridge({
@@ -36,12 +46,18 @@ export function createTauriVehicleActionBridge({
       send: async () => {
         throw new Error('Tauri vehicle action bridge is not available in this runtime yet')
       },
+      sendReposition: async () => {
+        throw new Error('Tauri vehicle action bridge is not available in this runtime yet')
+      },
     }
   }
 
   return {
     send: async (request) => {
       await resolvedInvoke(TAURI_VEHICLE_ACTION_SEND_COMMAND, { request })
+    },
+    sendReposition: async (request) => {
+      await resolvedInvoke(TAURI_REPOSITION_SEND_COMMAND, { request })
     },
   }
 }
