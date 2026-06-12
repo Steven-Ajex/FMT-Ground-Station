@@ -284,7 +284,7 @@ export function OverviewPage({ state, onReposition }: OverviewPageProps) {
               {activeGuidedTarget.lat.toFixed(6)}, {activeGuidedTarget.lon.toFixed(6)}
             </p>
             <label className="overview-guided-alt">
-              <span>Altitude (rel, m)</span>
+              <span>高度 / Altitude (相对起飞点, m)</span>
               <input
                 type="number"
                 inputMode="decimal"
@@ -293,6 +293,9 @@ export function OverviewPage({ state, onReposition }: OverviewPageProps) {
                 autoFocus
               />
             </label>
+            <p className="overview-guided-alt-note">
+              相对 home 高度,非海拔 · height above takeoff point
+            </p>
             <div className="overview-guided-actions">
               <button
                 type="button"
