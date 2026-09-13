@@ -1,0 +1,243 @@
+.aircraft-mode-toggle small {
+  color: var(--text-1);
+  font-size: 10px;
+  font-weight: 400;
+}
+.aircraft-inspector-is-open .flight-deck-body {
+  grid-template-columns: minmax(0, 1fr) 320px;
+}
+.aircraft-inspector {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 20px;
+}
+.aircraft-inspector > header h2 {
+  margin: 6px 0 0;
+}
+.aircraft-inspector > header span {
+  font-size: 8px;
+  letter-spacing: 0.13em;
+}
+.aircraft-mode-state {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border-bottom: 1px solid var(--workspace-border);
+  padding-bottom: 14px;
+}
+.aircraft-mode-state > strong {
+  font-size: 25px;
+  line-height: 1.2;
+  font-weight: 500;
+  letter-spacing: -0.03em;
+}
+.aircraft-mode-status {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 10px;
+  color: var(--text-1);
+}
+.aircraft-mode-status i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--text-2);
+}
+.is-transitioning .aircraft-mode-status {
+  color: var(--accent-info);
+}
+.is-transitioning .aircraft-mode-status i {
+  background: var(--accent-info);
+  animation: aircraft-transition-pulse 1.5s ease-in-out infinite;
+}
+.aircraft-flight-readings {
+  gap: 15px;
+}
+.aircraft-flight-readings dd {
+  text-align: right;
+}
+.aircraft-flight-readings dd span {
+  color: var(--text-2);
+}
+.aircraft-source-hint {
+  color: var(--text-2);
+  font-size: 10px;
+  line-height: 1.7;
+  margin: -8px 0 0;
+}
+.aircraft-transition-actions {
+  border-top: 1px solid var(--workspace-border);
+  padding-top: 14px;
+}
+.aircraft-authorization {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  cursor: pointer;
+}
+.aircraft-authorization input {
+  width: 15px;
+  height: 15px;
+  margin: 1px 0 0;
+  accent-color: var(--accent-info);
+  flex-shrink: 0;
+}
+.aircraft-authorization strong {
+  display: block;
+  font-size: 11px;
+  font-weight: 500;
+}
+.aircraft-authorization small {
+  display: block;
+  color: var(--text-2);
+  font-size: 9px;
+  line-height: 1.7;
+  margin-top: 5px;
+}
+.aircraft-authorization.is-authorized strong {
+  color: var(--accent-info);
+}
+.aircraft-direction-buttons {
+  display: grid;
+  gap: 8px;
+  margin-top: 18px;
+}
+.aircraft-direction-buttons .workspace-button {
+  padding: 12px;
+  justify-content: flex-start;
+}
+.aircraft-direction-buttons .workspace-button > span:last-child {
+  margin-left: auto;
+}
+.aircraft-direction-buttons .workspace-button:not(:disabled) {
+  color: var(--accent-info);
+  border-color: rgba(var(--accent-info-rgb), 0.35);
+  background: rgba(var(--accent-info-rgb), 0.08);
+}
+.aircraft-gate-reason {
+  margin: 12px 0 0;
+  font-size: 10px;
+  color: var(--text-1);
+  line-height: 1.65;
+}
+.aircraft-support-note {
+  display: grid;
+  gap: 7px;
+  padding-top: 4px;
+}
+.aircraft-support-note strong {
+  font-size: 10px;
+  font-weight: 400;
+  color: var(--text-1);
+}
+.aircraft-diagnostics-link {
+  text-align: left;
+  display: flex;
+  justify-content: space-between;
+  padding: 0;
+  margin-top: auto;
+}
+.aircraft-diagnostics {
+  margin-bottom: 20px;
+}
+.aircraft-diagnostics-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 20px;
+}
+.aircraft-diagnostics-heading h2 {
+  font-size: 19px;
+  font-weight: 500;
+  margin: 6px 0 0;
+}
+.aircraft-diagnostics > .aircraft-source-hint {
+  margin-bottom: 20px;
+}
+.aircraft-evidence-list {
+  margin: 0;
+  display: grid;
+}
+.aircraft-evidence-list > div {
+  display: grid;
+  grid-template-columns: minmax(170px, 0.4fr) 1fr;
+  gap: 24px;
+  padding: 16px 0;
+  border-bottom: 1px solid var(--workspace-border);
+}
+.aircraft-evidence-list > div:last-child {
+  border-bottom: 0;
+}
+.aircraft-evidence-list dt {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  font-size: 11px;
+  color: var(--text-1);
+}
+.aircraft-source-tag {
+  font-family: var(--font-mono);
+  font-size: 8px;
+  color: var(--text-2);
+}
+.aircraft-source-tag.is-stale {
+  color: var(--accent-warn);
+}
+.aircraft-evidence-list dd {
+  margin: 0;
+}
+.aircraft-evidence-list dd strong {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 500;
+}
+.aircraft-evidence-list dd p {
+  color: var(--text-2);
+  font-size: 10px;
+  line-height: 1.65;
+  margin: 7px 0 0;
+}
+@keyframes aircraft-transition-pulse {
+  50% {
+    opacity: 0.35;
+    box-shadow: 0 0 0 4px rgba(var(--accent-info-rgb), 0.12);
+  }
+}
+@media (max-width: 1100px) {
+  .aircraft-mode-toggle small {
+    display: none;
+  }
+}
+@media (max-width: 760px) {
+  .aircraft-inspector-is-open .flight-deck-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .aircraft-inspector {
+    width: min(320px, calc(100% - 24px));
+  }
+  .aircraft-evidence-list > div {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+  .flight-deck-toolbar-actions {
+    gap: 6px;
+  }
+  .aircraft-mode-toggle {
+    padding: 9px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .is-transitioning .aircraft-mode-status i {
+    animation: none;
+  }
+}
+
+.aircraft-inspector .workspace-field-label {
+  margin: 0;
+}
+.aircraft-inspector > * {
+  flex-shrink: 0;
+}

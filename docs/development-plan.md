@@ -1,6 +1,6 @@
-# FMT Ground Station Development Plan
+# Mars Ground Station Development Plan
 
-Last Updated: 2026-04-18
+Last Updated: 2026-09-13
 Project Root: `/Users/stevenajex/FMT/FMT-Ground-Station`
 Firmware Reference: `/Users/stevenajex/FMT/FMT-Firmware`
 KB Reference: `/Users/stevenajex/AI/Obsidian-AI-workspace/AI-workspace/OpenClaw-KB/Codebases/fmt-firmware`
@@ -15,9 +15,35 @@ KB Reference: `/Users/stevenajex/AI/Obsidian-AI-workspace/AI-workspace/OpenClaw-
 - Hermes Slice Log: `/Users/stevenajex/FMT/.hermes/plans/` — per-slice execution records; treat as the truth for "what has shipped"
 - Consolidated Plan: see section 19 for the wave-structured optimal execution plan and slice ledger
 
+## Current Operator Workspace
+
+The implemented UI now uses one `WorkspaceShell` for all eight pages, with a grouped top dropdown, direct Fly/Plan navigation, searchable page metadata (including Chinese keywords), compact connection/command controls and page-level recovery. The persistent sidebar has been removed. Existing domain runtimes and mission guards remain the control boundary; page failure explicitly stops virtual RC.
+
+Overview is an edge-to-edge map with small floating controls and compact translucent instrument groups along the right edge. A compact animated attitude indicator, ground speed, MSL altitude, vertical speed, heading and coordinates remain visible beside the map, together with battery percentage and low-charge highlighting. Complete source readings, session events and VTOL controls open on demand in floating popovers; the canvas keeps its size and mounted instance. Chrome uses a brighter blue accent, clearer text contrast and smaller glass surfaces; light and night themes remain available. Route geometry is hidden initially and can be shown/fitted explicitly; hidden routes and guidance do not control the initial camera. Unreported, disconnected or stale source readings display as unavailable. This display rule does not replace a transport/heartbeat watchdog.
+
+Settings has direct choices and explicit field saves across Connections, Appearance & map, Session & logging, and a searchable All settings view. Selecting a source while disconnected leaves it offline until Connect. Diagnostics separates health, runtime and transport, preserving explanatory source material in expandable sections. Motion and responsive layouts respect reduced-motion preferences.
+
+Mission now fills its workspace with a map, a top editing/transfer toolbar and a contextual right inspector. Waypoint fields save validated values to local staging on commit; route lists, bulk editing, validation and vehicle/local diffs live in the inspector. Rectangle, circle and survey-lane patterns preview on the map before atomic insertion, including into an empty mission. Advanced insert-on-route, selection framing and layer tools remain under More map tools. See [Mission planner](./mission-planner-2026-09.md) for interaction and validation evidence.
+
+VTOL is an aircraft capability within the general workspace, with no standalone page or navigation item. A capability-gated Flight deck control opens a compact floating control panel for current mode, airspeed, last requested mode and one-command authorization. Diagnostics retains complete live/derived/unsupported evidence and expandable tuning/runtime notes; configuration stays in Parameters. Ordinary EXTENDED_SYS_STATE packets no longer imply VTOL support, and retained legacy page IDs fall back to Flight deck. Requested mode follows actual command history instead of the seeded expectedMode value; VFR_HUD throttle is labeled as throttle, not a dedicated pusher measurement.
+
+Current validation: 340 frontend tests and 52 Rust tests pass. Frontend coverage includes viewport regressions for hidden missions and unavailable aircraft positions, source-independent navigation masking, stable MSL altitude, invalid numeric values, and attitude direction/wraparound. Isolated browser fixtures verify dynamic attitude, stale/offline readings, low-battery indication and three themes. DOM geometry checks at 1280×720, 390×844, 820×400 and 390×400 verify no overlap among instrument groups, left-side details/actions, navigation controls and the topbar; all navigation readings remain visible in the checked short windows. Light-theme text contrast is retained over dark map content. VTOL coverage includes capability detection, pending/rejected/expired/disconnected control gates and request-target history, including a missing ACK followed by timeout and another command. Browser checks cover authorization, pending feedback, panel switching, Escape focus, ordinary-aircraft hiding, navigation search and a 760px layout using an isolated UI fixture. The release macOS app is built, locally signed and installed at `/Applications/Mars Ground Station.app`; its native WebKit map, right-edge instrument groups, battery unavailable state, flight-data popup and Mission navigation have been smoke-tested. The previous app bundle is retained under `~/Library/Application Support/FMT Ground Station/Install Backups/`. Comprehensive packaged workflows and live-command validation remain pending.
+
+Validation and scope are recorded in [Workspace redesign](./workspace-redesign-2026-09.md). This frontend pass does not complete the protocol, persistence, hardware-validation or release-readiness work below.
+
+## Product name
+
+The product, repository, package and executable names are now Mars Ground Station / `Mars-Ground-Station` / `mars-ground-station`. The bundle identifier and persisted settings key remain stable for compatibility. The existing local checkout path is retained. Windows installer migration behavior is documented in the README; macOS is installed as `/Applications/Mars Ground Station.app` with the previous app backed up.
+
+## Communication reliability snapshot
+
+The receive path now checks CRC and supported message schemas, restores MAVLink 2 truncated payloads, and uses shared metadata plus independent C-library wire fixtures. Native links consume one Rust semantic stream; UDP peers and flight-controller identities are pinned after valid discovery. Lifecycle queues, heartbeat deadlines, bounded TCP operations and unambiguous command routing cover confirmed link races. Mission uploads wait for a real ACK, preserve snapshot/local-edit distinctions and cancel on lost sessions. See [Link reliability](./link-reliability-2026-09.md) for tested boundaries and remaining release gates.
+
+Next communication work: validate serial unplug/replug and radio loss/jitter with hardware, add bounded mission retransmission/read-back recovery, and extend session identity/cancellation to parameter, calibration and vehicle-command transactions. Signing and full generated dialect decoding remain pending.
+
 ## 1. Project Goal
 
-Build a desktop ground station tailored for `FMT-Firmware`.
+Build a general-purpose desktop ground station with first-class support for `FMT-Firmware`. Organize navigation around flight, mission, configuration and diagnostics; expose aircraft-specific controls through reported capabilities.
 
 The product should:
 - support the current MAVLink-facing capabilities already exposed by the flight controller
@@ -83,7 +109,6 @@ Current implemented baseline:
   - `RC / Actuator`
   - `Console`
   - `Diagnostics`
-  - `VTOL`
   - `Settings`
 - real write-back paths now exist for:
   - vehicle actions
@@ -209,7 +234,7 @@ Current note:
 Recommended starting structure:
 
 ```text
-FMT-Ground-Station/
+Mars-Ground-Station/
 ├── README.md
 ├── docs/
 │   └── development-plan.md
@@ -298,14 +323,14 @@ Acceptance:
 Goal: add the reasons to use this tool instead of only QGC.
 
 Deliverables:
-- VTOL state page
+- Capability-gated VTOL controls in Flight deck and transition evidence in Diagnostics
 - FMT debug page for board/runtime specifics
 - target-aware device and build metadata view
 - richer diagnostics around mode transitions, command routing, and data path health
 
 Acceptance:
 - developers can inspect FMT-specific runtime surfaces that are not obvious in generic GCS tools
-- VTOL test workflows have a dedicated UI path
+- VTOL workflows are accessible from Flight deck for capable aircraft
 
 ### Phase E: Stabilization And Packaging
 
@@ -604,7 +629,7 @@ Tasks:
 Time: 5-8 days
 
 Tasks:
-- VTOL page
+- VTOL aircraft controls and diagnostics
 - target-aware diagnostics
 - FMT-focused runtime debug panels
 
@@ -694,6 +719,15 @@ Minimum deliverables for version `0.1`:
 
 ## 15. Next Immediate Actions
 
+Current follow-up for the operator workspace:
+- Validate Mission field commits, map gestures and transfer interlocks in packaged Tauri WebKit; route-pattern generation is geometric planning, not terrain/obstacle or aircraft-performance validation.
+- Validate integrated VTOL transition controls, one-command authorization and ACK/state feedback against a real VTOL target; the capability UI does not establish firmware command support by itself.
+- Extend the packaged WebKit smoke checks to live telemetry, VTOL/mission command feedback and UDP/serial/TCP hardware; the installed clean-map build has passed startup/map/navigation checks.
+- Resolve the existing source lint debt (map effects, mission view-model cleanup and calibration feedback); generated Rust build assets are now excluded from lint.
+- Extend source truth and session cancellation across parameter/calibration/control workflows. Heartbeat liveness is now enforced in the MAVLink adapter; remaining seeded data and altitude-source semantics still need review.
+- Continue reducing App's domain orchestration and full-state subscriptions after a measured runtime baseline; this pass extracted presentation and navigation only.
+
+
 The consolidated wave-structured plan in section 19 supersedes the ad-hoc list that previously lived here. Read §19.3 for the execution order and §19.4 for the slice-level development items, completion signals, and closed-loop goals.
 
 Legacy list, retained for context:
@@ -770,7 +804,7 @@ GCS side:
 - in Diagnostics, for fields that depend on link-carried messages (`RADIO_STATUS`), distinguish "not provided on this link" from "waiting" so the operator is not misled
 
 Joint artifact:
-- new `FMT-Ground-Station/docs/protocol-contract.md`, maintained across both repos, listing every GCS-consumed message with: who emits, at what rate, on which channel, and how the UI degrades when it is absent
+- new `Mars-Ground-Station/docs/protocol-contract.md`, maintained across both repos, listing every GCS-consumed message with: who emits, at what rate, on which channel, and how the UI degrades when it is absent
 - treat the contract as the source of truth for future message additions
 
 ### 18.2 Round 2 — Live-Target Validation And Recovery (already tracked)
@@ -831,7 +865,7 @@ Round 1 is blocking: without the extra periodic messages and the capability resp
 
 ### 18.7 Division Of Responsibility
 
-- Protocol contract document: jointly owned, committed inside `FMT-Ground-Station/docs/` but referenced from firmware PRs
+- Protocol contract document: jointly owned, committed inside `Mars-Ground-Station/docs/` but referenced from firmware PRs
 - Firmware PRs: one PR for Round 1 periodic-message additions + capability response, one PR for Round 3 VTOL command, one PR for Round 4 fmt-dialect runtime-info
 - GCS PRs: handshake + RC_CHANNELS adapter tweak (Round 1), VTOL capability gate + transition UI (Round 3), board-debug page (Round 4)
 
@@ -924,7 +958,7 @@ Why this order:
 | S13 (GS) ✅ | Virtual RC drawer renders a dedicated arbitration card (`ready` / `contested` / `unknown`) that surfaces firmware's 1 s physical-RC priority window, sourced from `messageFreshness.rcChannelsRaw` | `classifyManualControlArbitration` + gate integration tests (4 new), 233/233 total | operator understands when GCS joystick input is being consumed vs ignored by the aircraft — **delivered 2026-04-18, see hermes Wave 3 completion note** |
 | S14 (FW) ✅ (scope pivoted) | Originally: extend `fmt.xml` with structured `FMT_RUNTIME_INFO`. Pivoted to: rotating `NAMED_VALUE_INT` emission under the `frt.*` namespace (`frt.up_s`, `frt.cpu_pct`, `frt.tick_hz`) at 1 Hz on `MAVPROXY_GCS_CHAN`. Structured `FMT_RUNTIME_INFO` (id 12004) is staged in `fmt.xml` with explicit mavgen + `mavproxy_register_period_msg` msgid-widening deferrals | firmware emits rotating frt.* frames; GS backend `parse_named_value_int` / `parse_named_value_float` land with wire-layout unit test; `protocol-contract.md` documents the namespace + deferral | firmware runtime state is observable from GCS without serial shell — **delivered 2026-04-18, 45/45 cargo tests including new `parses_named_value_int_frt_key_with_trailing_nulls`, see hermes S14 completion note for the design-pivot rationale** |
 | S15 (GS) ✅ | FMT board/runtime debug surface implementing Phase D scope, consuming S14 fields + `AUTOPILOT_VERSION.flight_custom_version`. Delivered as a new `FMT Runtime` panel on the Diagnostics page (per-metric freshness chips, build tag title, explanatory notes) | `FmtRuntimeSnapshot` state slice + pure `applyFmtRuntimeFromNamedValue` reducer + `buildFmtRuntimeModel` view-model; panel rendered with `live` / `stale` / `unreported` tones; 9 new view-model tests + backend `flight_custom_version` wire-offset assertion | Phase D goal met — FMT-specific surfaces that generic GCS tools cannot expose — **delivered 2026-04-18, 244/244 vitest + 45/45 cargo, see hermes S15 completion note** |
-| S16 (GS) 🟡 partial | macOS `.dmg` workflow (unsigned internal distribution), crash log writer + Settings-page surface, `sessionPreferences` schema versioning | S16a ✅ `.app` + `.dmg` bundles build cleanly via `cargo tauri build`; `npm run tauri build` convenience script landed; app installed to `/Applications/FMT Ground Station.app` locally; bundle carries Wave 1–4 features. S16b ⏳ crash log writer + Settings surface + schema versioning + written distribution doc still outstanding | packaged delivery per Phase E goal — **partial 2026-04-18, see hermes S16 partial completion note** |
+| S16 (GS) 🟡 partial | macOS `.dmg` workflow (unsigned internal distribution), crash log writer + Settings-page surface, `sessionPreferences` schema versioning | S16a ✅ `.app` + `.dmg` bundles build cleanly via `cargo tauri build`; `npm run tauri build` convenience script landed; app installed to `/Applications/Mars Ground Station.app` locally; bundle carries Wave 1–4 features. S16b ⏳ crash log writer + Settings surface + schema versioning + written distribution doc still outstanding | packaged delivery per Phase E goal — **partial 2026-04-18, see hermes S16 partial completion note** |
 | S17 (GS) | Written live-target validation procedure covering CUAV WLink / Telemetry Radio / USB FC / TCP Relay including reconnect / timeout / stale-telemetry expectations | doc committed under `docs/`, at least one transport validated end-to-end against hardware | GCS claims are backed by observable field behavior, not just unit tests |
 
 ### 19.5 Definition Of Done (Project-Level)

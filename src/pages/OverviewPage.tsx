@@ -1,236 +1,235 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-
-import { AircraftMarker } from '../components/AircraftMarker'
+import { useEffect, useRef, useState } from 'react'
+import {
+  VtolFlightControls,
+  type VtolControlActions,
+} from '../components/vehicle/VtolFlightControls'
+import { FlightNavigationHud } from '../components/FlightNavigationHud'
+import { buildVtolFlightModel } from '../view-models/vtolFlight'
+import '../styles/aircraft-controls.css'
+import { WorkspaceIcon } from '../components/WorkspaceIcon'
+import { DetailDisclosure } from '../components/DetailDisclosure'
+import { ActivityFeed } from '../components/ActivityFeed'
+import { buildOperatorTelemetry } from '../view-models/operatorWorkspace'
+import { buildOverviewTimeline } from '../view-models/overview'
 import { MissionGeoMap } from '../components/MissionGeoMap'
 import type { GroundStationState } from '../types/ground-station'
-import {
-  buildOverviewCompassTicks,
-  buildOverviewFlightIndicatorModel,
-  buildOverviewFlightOverlayStats,
-  buildOverviewStatusChips,
-  shortestAngleDelta,
-} from '../view-models/overview'
 
-interface OverviewPageProps {
+interface OverviewPageProps extends VtolControlActions {
   state: GroundStationState
+  onOpenSettings: () => void
+  onOpenMission: () => void
+  onOpenDiagnostics: () => void
 }
 
-interface OverviewDisplayFlightState {
-  headingDeg: number
-  yawDeg: number
-  pitchDeg: number
-  rollDeg: number
-}
-
-function buildOverviewDisplayFlightState(state: GroundStationState): OverviewDisplayFlightState {
-  return {
-    headingDeg: state.flight.headingDeg,
-    yawDeg: state.flight.yawDeg,
-    pitchDeg: state.flight.pitchDeg,
-    rollDeg: state.flight.rollDeg,
+export function OverviewPage({
+  state,
+  onOpenSettings,
+  onOpenDiagnostics,
+  onVtolAction,
+  onVtolOverrideToggle,
+}: OverviewPageProps) {
+  const [showRoute, setShowRoute] = useState(false)
+  const [fitRouteRequest, setFitRouteRequest] = useState(0)
+  const [panel, setPanel] = useState<'telemetry' | 'vtol' | null>(null)
+  const telemetryToggle = useRef<HTMLButtonElement>(null)
+  const vtolToggle = useRef<HTMLButtonElement>(null)
+  const panelRef = useRef<HTMLDivElement>(null)
+  const closePanel = () => {
+    setPanel(null)
+    ;(panel === 'vtol' ? vtolToggle : telemetryToggle).current?.focus()
   }
-}
-
-function settleDisplayFlightState(
-  current: OverviewDisplayFlightState,
-  target: OverviewDisplayFlightState,
-  blend: number,
-): OverviewDisplayFlightState {
-  return {
-    headingDeg: current.headingDeg + shortestAngleDelta(current.headingDeg, target.headingDeg) * blend,
-    yawDeg: current.yawDeg + shortestAngleDelta(current.yawDeg, target.yawDeg) * blend,
-    pitchDeg: current.pitchDeg + (target.pitchDeg - current.pitchDeg) * blend,
-    rollDeg: current.rollDeg + (target.rollDeg - current.rollDeg) * blend,
-  }
-}
-
-function hasSettledDisplayFlightState(
-  current: OverviewDisplayFlightState,
-  target: OverviewDisplayFlightState,
-) {
-  return (
-    Math.abs(shortestAngleDelta(current.headingDeg, target.headingDeg)) < 0.12 &&
-    Math.abs(shortestAngleDelta(current.yawDeg, target.yawDeg)) < 0.12 &&
-    Math.abs(current.pitchDeg - target.pitchDeg) < 0.08 &&
-    Math.abs(current.rollDeg - target.rollDeg) < 0.08
-  )
-}
-
-export function OverviewPage({ state }: OverviewPageProps) {
-  const rawDisplayFlight = useMemo(() => buildOverviewDisplayFlightState(state), [state])
-  const [displayFlight, setDisplayFlight] = useState<OverviewDisplayFlightState>(rawDisplayFlight)
-  const displayFlightRef = useRef(displayFlight)
-
   useEffect(() => {
-    displayFlightRef.current = displayFlight
-  }, [displayFlight])
-
-  useEffect(() => {
-    if (state.link.vehicleDiscoveryState !== 'discovered') {
-      displayFlightRef.current = rawDisplayFlight
-      setDisplayFlight(rawDisplayFlight)
-      return
-    }
-
-    let frameId = 0
-    let lastTimestamp = 0
-
-    const step = (timestamp: number) => {
-      const deltaMs = lastTimestamp === 0 ? 16.67 : timestamp - lastTimestamp
-      lastTimestamp = timestamp
-      const blend = 1 - Math.pow(0.78, deltaMs / 16.67)
-      const next = settleDisplayFlightState(displayFlightRef.current, rawDisplayFlight, blend)
-
-      if (hasSettledDisplayFlightState(next, rawDisplayFlight)) {
-        displayFlightRef.current = rawDisplayFlight
-        setDisplayFlight(rawDisplayFlight)
-        return
+    if (!panel) return
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setPanel(null)
+        ;(panel === 'vtol' ? vtolToggle : telemetryToggle).current?.focus()
       }
-
-      displayFlightRef.current = next
-      setDisplayFlight(next)
-      frameId = window.requestAnimationFrame(step)
     }
-
-    frameId = window.requestAnimationFrame(step)
+    const dismiss = (event: PointerEvent) => {
+      const target = event.target as Node
+      if (
+        !panelRef.current?.contains(target) &&
+        !telemetryToggle.current?.contains(target) &&
+        !vtolToggle.current?.contains(target)
+      )
+        setPanel(null)
+    }
+    document.addEventListener('keydown', escape)
+    document.addEventListener('pointerdown', dismiss)
     return () => {
-      window.cancelAnimationFrame(frameId)
+      document.removeEventListener('keydown', escape)
+      document.removeEventListener('pointerdown', dismiss)
     }
-  }, [rawDisplayFlight, state.link.vehicleDiscoveryState])
-
-  const flightIndicator = useMemo(
-    () => buildOverviewFlightIndicatorModel(state, displayFlight),
-    [displayFlight, state],
-  )
-  const flightOverlayStats = useMemo(
-    () =>
-      buildOverviewFlightOverlayStats(state).map((item) =>
-        item.label === 'HDG' ? { ...item, value: flightIndicator.headingLabel } : item,
-      ),
-    [flightIndicator.headingLabel, state],
-  )
-  const compassTicks = useMemo(() => buildOverviewCompassTicks(), [])
-  const statusChips = buildOverviewStatusChips(state)
-
+  }, [panel])
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [])
+  const telemetry = buildOperatorTelemetry(state, now)
+  const vtol = buildVtolFlightModel(state, now)
+  const activePanel = panel === 'vtol' && !vtol.visible ? null : panel
+  const latestWarning = state.timeline.find((event) => event.level === 'warn')
   return (
-    <section className="overview-map-layout overview-map-layout-immersive">
-      <div className="overview-map-surface overview-map-surface-immersive">
-        <div className="overview-flight-overlay">
-          <div className="overview-attitude-panel">
-            <div className="overview-attitude-status-row">
-              {statusChips.map((chip) => (
-                <span key={chip.label} className={`${chip.className} overview-attitude-chip`}>
-                  {chip.label}
-                </span>
-              ))}
-            </div>
-
-            <div className="overview-attitude-hud">
-              <div className="overview-attitude-heading-badge">
-                <AircraftMarker
-                  className="overview-attitude-heading-aircraft"
-                  headingDeg={flightIndicator.aircraftRotationDeg}
-                  tone="info"
-                  size={22}
-                  title={`Aircraft heading ${flightIndicator.headingLabel}`}
-                />
-                <span>{`${flightIndicator.headingLabel} ${flightIndicator.headingCardinal}`}</span>
-              </div>
-
-              <div className="overview-attitude-compass-band">
-                <div className="overview-attitude-compass-edge overview-attitude-compass-edge-left" />
-                <div className="overview-attitude-compass-edge overview-attitude-compass-edge-right" />
-                <div
-                  className="overview-attitude-compass-track"
-                  style={{ transform: `translateX(calc(50% - ${flightIndicator.headingRotationDeg}px))` }}
-                >
-                  {compassTicks.map((tick) => (
-                    <div
-                      key={tick.key}
-                      className={`overview-attitude-compass-tick overview-attitude-compass-tick-${tick.kind}`}
-                      style={{ left: `${tick.positionPx}px` }}
+    <section className={`map-home ${activePanel ? 'has-open-panel' : ''}`} aria-label="Flight deck">
+      <h1 className="visually-hidden">Flight deck</h1>
+      <MissionGeoMap
+        state={state}
+        vehiclePositionAvailable={telemetry.positionAvailable}
+        selectedWaypointId={state.mission.currentWaypointId}
+        selectableWaypoints={false}
+        compact
+        defaultFollowVehicle
+        fitRequest={fitRouteRequest}
+        showMissionOverlay={showRoute}
+        showStatusBar={false}
+        showControls
+        showSourceBadge={false}
+        showNavigationControl
+      />
+      <FlightNavigationHud navigation={telemetry.navigation} />
+      <div className="map-home-overlays">
+        <div className="map-home-dock" aria-label="Map information">
+          <button
+            ref={telemetryToggle}
+            className={`map-dock-button ${panel === 'telemetry' ? 'is-selected' : ''}`}
+            aria-expanded={panel === 'telemetry'}
+            aria-controls="flight-data-popover"
+            onClick={() =>
+              setPanel((value) => (value === 'telemetry' ? null : 'telemetry'))
+            }
+          >
+            <WorkspaceIcon name="activity" size={18} />
+            <span>Flight data</span>
+            {latestWarning && (
+              <i
+                className="map-event-dot"
+                aria-label="Session warning available"
+              />
+            )}
+          </button>
+          <button
+            className={`map-dock-button ${showRoute ? 'is-selected' : ''}`}
+            aria-label="Show mission route"
+            aria-pressed={showRoute}
+            onClick={() => {
+              setShowRoute(!showRoute)
+              if (!showRoute) setFitRouteRequest((value) => value + 1)
+            }}
+          >
+            <WorkspaceIcon name="route" size={18} />
+            <span>Route</span>
+          </button>
+          {vtol.visible && (
+            <button
+              ref={vtolToggle}
+              className={`map-dock-button ${panel === 'vtol' ? 'is-selected' : ''}`}
+              aria-expanded={panel === 'vtol'}
+              aria-controls="vtol-flight-controls"
+              onClick={() =>
+                setPanel((value) => (value === 'vtol' ? null : 'vtol'))
+              }
+            >
+              <WorkspaceIcon name="vtol" size={18} />
+              <span>VTOL</span>
+            </button>
+          )}
+        </div>
+        {activePanel && (
+          <div ref={panelRef} className="map-home-popover-anchor">
+            {panel === 'vtol' && vtol.visible && (
+              <VtolFlightControls
+                state={state}
+                model={vtol}
+                onVtolAction={onVtolAction}
+                onVtolOverrideToggle={onVtolOverrideToggle}
+                onClose={closePanel}
+                onOpenDiagnostics={onOpenDiagnostics}
+              />
+            )}
+            {panel === 'telemetry' && (
+              <section
+                className="flight-data-popover"
+                id="flight-data-popover"
+                aria-label="Flight data and session events"
+              >
+                <header>
+                  <div>
+                    <h2>Flight data</h2>
+                    <span>
+                      {telemetry.live
+                        ? 'Live aircraft telemetry'
+                        : 'Waiting for a vehicle'}
+                    </span>
+                  </div>
+                  <button
+                    className="workspace-icon-button"
+                    aria-label="Close flight data"
+                    onClick={closePanel}
+                  >
+                    <WorkspaceIcon name="close" size={18} />
+                  </button>
+                </header>
+                {!telemetry.live && (
+                  <p className="flight-data-empty">
+                    Connect an aircraft to see live readings.{' '}
+                    <button
+                      className="workspace-text-button"
+                      onClick={onOpenSettings}
                     >
-                      {tick.kind !== 'minor' ? <span>{tick.label}</span> : null}
+                      Connection settings ↗
+                    </button>
+                  </p>
+                )}
+                <div
+                  className="flight-data-metrics"
+                  aria-label="Essential telemetry"
+                >
+                  {telemetry.metrics.map((metric) => (
+                    <div
+                      key={metric.label}
+                      className={metric.tone === 'warn' ? 'metric-warn' : ''}
+                    >
+                      <span>{metric.label}</span>
+                      <strong>
+                        {metric.value}
+                        <small>{metric.unit}</small>
+                      </strong>
                     </div>
                   ))}
                 </div>
-                <div className="overview-attitude-compass-window">
-                  <strong>{flightIndicator.headingLabel}</strong>
-                  <span>{flightIndicator.headingCardinal}</span>
-                </div>
-                <div className="overview-attitude-compass-marker" />
-              </div>
-
-              <div className="overview-attitude-sphere-shell">
-                <div className="overview-attitude-sphere" style={{ transform: flightIndicator.horizonTransform }}>
-                  <div className="overview-attitude-sky" />
-                  <div className="overview-attitude-horizon-line" />
-                  <div className="overview-attitude-ground" />
-                  <div className="overview-attitude-pitch-ladder">
-                    {[-20, -10, 0, 10, 20].map((pitch) => (
-                      <div
-                        key={pitch}
-                        className={`overview-attitude-pitch-mark ${pitch === 0 ? 'zero' : ''}`}
-                        style={{ top: `${50 + pitch * 2.2}%` }}
-                      >
-                        {pitch !== 0 ? <span>{Math.abs(pitch)}</span> : null}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-                <div className="overview-attitude-aircraft-reference">
-                  <div className="overview-attitude-center-dot" />
-                  <div className="overview-attitude-wing overview-attitude-wing-left" />
-                  <div className="overview-attitude-wing overview-attitude-wing-right" />
-                  <div className="overview-attitude-nose" />
-                </div>
-                <div className="overview-attitude-roll-arc" />
-              </div>
-            </div>
-
-            <div className="overview-attitude-readouts">
-              <article className="overview-attitude-readout">
-                <span>Heading</span>
-                <strong>{flightIndicator.headingLabel}</strong>
-                <em>{flightIndicator.headingCardinal}</em>
-              </article>
-              <article className="overview-attitude-readout">
-                <span>Yaw</span>
-                <strong>{flightIndicator.yawLabel}</strong>
-                <em>{flightIndicator.rollAngleLabel}</em>
-              </article>
-              <article className={`overview-attitude-readout overview-attitude-readout-${flightIndicator.climbTrend}`}>
-                <span>V/S Trend</span>
-                <strong>{flightIndicator.verticalSpeedLabel}</strong>
-                <em>{flightIndicator.groundSpeedLabel}</em>
-              </article>
-            </div>
+                <p className="inspector-source-note">
+                  Unreported or stale readings appear as a dash.
+                </p>
+                {telemetry.details.map((group) => (
+                  <DetailDisclosure key={group.title} title={group.title}>
+                    <dl className="inspector-readings">
+                      {group.items.map((item) => (
+                        <div key={item.label}>
+                          <dt>{item.label}</dt>
+                          <dd>{item.value}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                  </DetailDisclosure>
+                ))}
+                <DetailDisclosure
+                  title={`Session events · ${state.timeline.length}`}
+                  open={Boolean(latestWarning)}
+                >
+                  <ActivityFeed items={buildOverviewTimeline(state)} />
+                </DetailDisclosure>
+                <button
+                  className="workspace-text-button"
+                  onClick={onOpenDiagnostics}
+                >
+                  Diagnostics & sources ↗
+                </button>
+              </section>
+            )}
           </div>
-
-          <div className="overview-flight-sidebar">
-            {flightOverlayStats.map((item) => (
-              <article
-                key={item.label}
-                className={`overview-flight-card overview-flight-card-${item.tone}`}
-              >
-                <span>{item.label}</span>
-                <strong>{item.value}</strong>
-              </article>
-            ))}
-          </div>
-        </div>
-
-        <MissionGeoMap
-          state={state}
-          selectedWaypointId={state.mission.currentWaypointId}
-          selectableWaypoints={false}
-          compact
-          defaultFollowVehicle
-          showStatusBar={false}
-          showControls={false}
-          showSourceBadge={false}
-          showNavigationControl={false}
-        />
+        )}
       </div>
     </section>
   )

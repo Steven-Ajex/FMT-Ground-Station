@@ -41,7 +41,10 @@ export function hasHeartbeat(state: GroundStationState, now = Date.now()) {
   return isMessageFresh(state, 'heartbeat', 3_000, now)
 }
 
-export function hasExtendedSysState(state: GroundStationState, now = Date.now()) {
+export function hasExtendedSysState(
+  state: GroundStationState,
+  now = Date.now(),
+) {
   return isMessageFresh(state, 'extendedSysState', 5_000, now)
 }
 
@@ -59,20 +62,50 @@ export function canSendVirtualRc(state: GroundStationState, now = Date.now()) {
   }
 
   if (state.link.vehicleDiscoveryState === 'stale') {
-    return { allowed: false, reason: 'Telemetry stale — virtual RC paused until heartbeat recovers' }
+    return {
+      allowed: false,
+      reason: 'Telemetry stale — virtual RC paused until heartbeat recovers',
+    }
   }
 
-  if (state.link.vehicleDiscoveryState !== 'discovered' || !state.vehicle.discovered) {
+  if (
+    state.link.vehicleDiscoveryState !== 'discovered' ||
+    !state.vehicle.discovered
+  ) {
     return { allowed: false, reason: 'Vehicle not discovered' }
   }
 
   if (!hasHeartbeat(state, now)) {
-    return { allowed: false, reason: 'Heartbeat stale — virtual RC paused until telemetry recovers' }
+    return {
+      allowed: false,
+      reason: 'Heartbeat stale — virtual RC paused until telemetry recovers',
+    }
   }
 
   if (state.vehicle.armState !== 'DISARMED') {
-    return { allowed: false, reason: 'Vehicle armed — virtual RC disabled for safety' }
+    return {
+      allowed: false,
+      reason: 'Vehicle armed — virtual RC disabled for safety',
+    }
   }
 
   return { allowed: true, reason: null }
+}
+
+/** EXTENDED_SYS_STATE is also sent by ordinary aircraft; only VTOL states establish capability. */
+export function hasVtolCapability(state: GroundStationState) {
+  return (
+    state.vtol.capability.mavTypeIsVtol ||
+    (state.vtol.capability.extendedSysStateSeen &&
+      isKnownVtolState(state.vehicle.vtolState))
+  )
+}
+
+export function isKnownVtolState(mode: string) {
+  return [
+    'Multicopter',
+    'Fixwing',
+    'Transition Forward',
+    'Transition Backward',
+  ].includes(mode)
 }

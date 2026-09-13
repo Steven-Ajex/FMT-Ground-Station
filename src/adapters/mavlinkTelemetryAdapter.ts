@@ -11,8 +11,7 @@ import { getActiveMissionRuntime } from '../services/missionRuntime'
 import { getActiveVehicleActionRuntime } from '../services/vehicleActionRuntime'
 import { applyFmtRuntimeFromNamedValue } from '../view-models/fmtRuntime'
 import {
-  parseMavlinkPacketFrame,
-  type ParsedMavlinkSemanticEvent,
+  createMavlinkPacketParser,
 } from './mavlinkPacketParser'
 import type {
   GroundStationTelemetryAdapter,
@@ -260,45 +259,6 @@ export type MavlinkSemanticEvent = Exclude<
   MavlinkTelemetryEvent,
   { type: 'status' } | { type: 'packet' }
 >
-
-const BACKEND_MAVLINK_EVENT_TYPES = new Set<MavlinkSemanticEvent['type']>([
-  'heartbeat',
-  'text',
-  'serialControl',
-  'sysStatus',
-  'systemTime',
-  'paramValue',
-  'gpsRaw',
-  'globalPosition',
-  'attitude',
-  'rcChannelsRaw',
-  'servoOutputRaw',
-  'localPositionNed',
-  'homePosition',
-  'batteryStatus',
-  'missionCurrent',
-  'missionCount',
-  'missionRequestInt',
-  'missionItemInt',
-  'missionItemReached',
-  'missionAck',
-  'vfrHud',
-  'radioStatus',
-  'timesync',
-  'powerStatus',
-  'autopilotVersion',
-  'extendedSysState',
-  'ekfStatus',
-  'navControllerOutput',
-  'commandAck',
-  'namedValueInt',
-  'namedValueFloat',
-])
-
-const PACKET_FALLBACK_ALWAYS_TYPES = new Set<ParsedMavlinkSemanticEvent['type']>([
-  'commandAck',
-  'missionAck',
-])
 
 const MAX_CONSOLE_LOGS = 8
 /* The Console page renders one visual line per transcript entry. `mcn list`,
@@ -677,7 +637,7 @@ function prependTimeline(state: GroundStationState, entry: TimelineEvent) {
 }
 
 function formatBatteryLabel(voltage: number, remainingPercent: number) {
-  return `${voltage.toFixed(1)}V / ${Math.round(remainingPercent)}%`
+  return `${voltage.toFixed(1)}V / ${remainingPercent < 0 ? '—' : `${Math.round(remainingPercent)}%`}`
 }
 
 function toRadians(value: number) {
@@ -724,7 +684,14 @@ export function createMavlinkTelemetryAdapter({
 }): GroundStationTelemetryAdapter {
   const bootstrapBridge = createTauriBootstrapBridge()
   let sink: GroundStationTelemetrySink | null = null
-  let backendSemanticStreamActive = false
+  let parsePacket = createMavlinkPacketParser()
+  let running = false
+  let sessionGeneration = 0
+  let lastHeartbeatAt: number | null = null
+  let linkOpenedAt = 0
+  let failed = false
+  let watchdog: ReturnType<typeof setInterval> | undefined
+  const clearWatchdog = () => { clearInterval(watchdog); watchdog = undefined }
   let heartbeatObservedThisSession = false
   /** Firmware ships shell output over SERIAL_CONTROL in 70-byte chunks; wide
    *  `mcn list` / `param show` rows get split mid-token across packets. We
@@ -1024,6 +991,23 @@ export function createMavlinkTelemetryAdapter({
   }
 
   const handleStatusEvent = (event: Extract<MavlinkTelemetryEvent, { type: 'status' }>) => {
+    if (event.status === 'error') failed = true
+    if (event.status === 'error' || event.status === 'disconnected') getActiveMissionRuntime()?.cancelTransfer()
+    if (event.status === 'connected') {
+      linkOpenedAt = Date.now()
+      clearWatchdog()
+      watchdog = setInterval(() => {
+        if (!running || failed) return
+        const age = Date.now() - (lastHeartbeatAt ?? linkOpenedAt)
+        pushUpdate(state => ({ ...state, vehicle: { ...state.vehicle, heartbeatAgeMs: age } }))
+        if (age >= 5000) {
+          handleStatusEvent({ type: 'status', status: 'error', detail: lastHeartbeatAt === null ? 'No vehicle heartbeat received within 5 s.' : 'Vehicle heartbeat lost for 5 s.' })
+          void Promise.resolve(transport.disconnect()).catch(() => undefined)
+        }
+      }, 1000)
+    } else {
+      clearWatchdog()
+    }
     pushUpdate((state) => {
       const statusLog = buildStatusLog(config.label, event.status, event.detail)
       return {
@@ -1034,14 +1018,14 @@ export function createMavlinkTelemetryAdapter({
         },
         link: {
           ...state.link,
-          telemetryStable: event.status === 'connected',
+          telemetryStable: event.status === 'connected' && lastHeartbeatAt !== null && !failed,
           sessionState:
             event.status === 'connecting'
               ? 'connecting'
               : event.status === 'connected'
                 ? 'connected'
-                : 'disconnected',
-          vehicleDiscoveryState: event.status === 'connected' ? 'searching' : state.link.vehicleDiscoveryState,
+                : failed ? 'degraded' : 'disconnected',
+          vehicleDiscoveryState: failed ? 'stale' : lastHeartbeatAt !== null ? 'discovered' : 'searching',
           lastError: event.status === 'error' ? event.detail ?? state.link.lastError : state.link.lastError,
         },
         console: {
@@ -1058,9 +1042,7 @@ export function createMavlinkTelemetryAdapter({
       }
     })
 
-    if (event.status === 'connected') {
-      void bootstrapBridge.requestAutopilotCapabilities().catch(() => undefined)
-    } else {
+    if (event.status !== 'connected') {
       /* Any non-connected status ends the current session; rearm the heartbeat-discovered
        * capability request so the next vehicle handshake re-issues it. */
       heartbeatObservedThisSession = false
@@ -1070,6 +1052,7 @@ export function createMavlinkTelemetryAdapter({
   }
 
   const handleSemanticEvent = (event: MavlinkSemanticEvent) => {
+    if (event.type === 'heartbeat') lastHeartbeatAt = Date.now()
     const missionRuntime = getActiveMissionRuntime()
     const vehicleActionRuntime = getActiveVehicleActionRuntime()
 
@@ -1106,6 +1089,8 @@ export function createMavlinkTelemetryAdapter({
             link: {
               ...state.link,
               telemetryStable: true,
+              sessionState: 'connected',
+              lastError: '',
               vehicleDiscoveryState: 'discovered',
             },
             console: {
@@ -1754,13 +1739,10 @@ export function createMavlinkTelemetryAdapter({
   }
 
   const onTransportEvent = (event: MavlinkTelemetryEvent) => {
+    if (!running || (failed && event.type !== 'status')) return
     if (event.type === 'status') {
       handleStatusEvent(event)
       return
-    }
-
-    if (event.type !== 'packet' && BACKEND_MAVLINK_EVENT_TYPES.has(event.type)) {
-      backendSemanticStreamActive = true
     }
 
     if (event.type === 'packet') {
@@ -1772,15 +1754,9 @@ export function createMavlinkTelemetryAdapter({
         },
       }))
 
-      const parsedEvents = parseMavlinkPacketFrame(event)
-      for (const parsedEvent of parsedEvents) {
-        const shouldDispatch = !transport.supportsSemanticEvents
-          || !backendSemanticStreamActive
-          || PACKET_FALLBACK_ALWAYS_TYPES.has(parsedEvent.type)
-
-        if (shouldDispatch) {
-          handleSemanticEvent(parsedEvent)
-        }
+      // Native semantic events are the sole authority. Raw packets are diagnostic only.
+      if (!transport.supportsSemanticEvents) {
+        for (const parsedEvent of parsePacket(event)) handleSemanticEvent(parsedEvent)
       }
       return
     }
@@ -1792,8 +1768,16 @@ export function createMavlinkTelemetryAdapter({
     id: `mavlink-${config.protocol}-${config.endpoint}`,
     start(nextSink) {
       sink = nextSink
+      running = true
+      failed = false
+      lastHeartbeatAt = null
+      heartbeatObservedThisSession = false
+      parsePacket = createMavlinkPacketParser()
+      clearWatchdog()
+      const generation = ++sessionGeneration
       void debugRuntimeLog(`[mavlink-adapter] start ${config.protocol}:${config.endpoint}`)
-      void Promise.resolve(transport.connect(config, onTransportEvent)).catch((error) => {
+      void Promise.resolve(transport.connect(config, event => { if (generation === sessionGeneration) onTransportEvent(event) })).catch((error) => {
+        if (generation !== sessionGeneration) return
         onTransportEvent({
           type: 'status',
           status: 'error',
@@ -1802,6 +1786,10 @@ export function createMavlinkTelemetryAdapter({
       })
     },
     stop() {
+      running = false
+      getActiveMissionRuntime()?.cancelTransfer()
+      sessionGeneration++
+      clearWatchdog()
       void debugRuntimeLog(`[mavlink-adapter] stop ${config.protocol}:${config.endpoint}`)
       void Promise.resolve(transport.disconnect()).catch(() => undefined)
       sink = null

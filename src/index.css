@@ -1,33 +1,212 @@
+/* ────────────────────────────────────────────────────────────────
+   Design tokens — single source of truth for color, type, and chrome.
+
+   Structure:
+   1. Role-based RGB triplets (used as rgba(var(--x-rgb), a) so alpha
+      overlays can re-theme without touching call sites in App.css).
+   2. Solid tokens (--bg-*, --text-*, --accent-*) — legacy names kept.
+   3. Soft tint tokens for status-chip text.
+   4. Theme overrides: [data-theme='light'] and [data-theme='night'].
+      Dark Avionics is the :root default.
+   ──────────────────────────────────────────────────────────────── */
+
 :root {
+  /* 1. Neutral role triplets (dark values = tailwind slate scale) */
+  --shadow-rgb: 2, 6, 23; /* box-shadows stay dark in every theme */
+  --shadow-panel-rgb: 15, 23, 42; /* panel-tinted shadows, fixed across themes */
+  --surface-abyss-rgb: 2, 6, 23; /* deepest overlay tint */
+  --surface-deep-rgb: 15, 23, 42; /* frosted panel background */
+  --surface-ink-rgb: 17, 24, 39; /* topbar / chrome gradients */
+  --surface-shell-rgb: 11, 18, 32; /* app shell gradient stop */
+  --surface-raised-rgb: 30, 41, 59; /* raised / hover surfaces */
+  --edge-strong-rgb: 51, 65, 85; /* prominent borders */
+  --edge-mid-rgb: 71, 85, 105; /* mid borders, dividers */
+  --muted-strong-rgb: 100, 116, 139; /* secondary muted text */
+  --muted-rgb: 148, 163, 184; /* muted text, hairlines */
+  --bright-rgb: 226, 232, 240; /* near-white text / hover */
+  --brightest-rgb: 248, 250, 252;
+
+  /* Accent triplets — stable hues shared with JS-drawn map/canvas art */
+  --accent-info-rgb: 69, 200, 255;
+  --accent-good-rgb: 34, 197, 94;
+  --accent-warn-rgb: 245, 158, 11;
+  --accent-bad-rgb: 239, 68, 68;
+  --accent-link-rgb: 96, 165, 250;
+
+  /* Decorative accent shades (identical across themes) */
+  --sky-300-rgb: 125, 211, 252;
+  --sky-400-rgb: 56, 189, 248;
+  --sky-500-rgb: 14, 165, 233;
+  --sky-950-rgb: 8, 47, 73;
+  --cyan-300-rgb: 103, 232, 249;
+  --cyan-700-rgb: 8, 145, 178;
+  --green-400-rgb: 74, 222, 128;
+  --green-100-rgb: 220, 252, 231;
+  --green-900-rgb: 20, 83, 45;
+  --sky-200-rgb: 186, 230, 253;
+  --blue-200-rgb: 191, 219, 254;
+  --emerald-400-rgb: 52, 211, 153;
+  --amber-400-rgb: 251, 191, 36;
+  --amber-900-rgb: 120, 53, 15;
+  --yellow-400-rgb: 250, 204, 21;
+  --orange-500-rgb: 249, 115, 22;
+  --blue-500-rgb: 59, 130, 246;
+  --red-900-rgb: 127, 29, 29;
+
+  /* 2. Solid tokens */
   --bg-0: #0b1220;
   --bg-1: #111827;
   --bg-2: #1f2937;
   --line: #334155;
-  --text-0: #e5eefc;
-  --text-1: #94a3b8;
-  --accent-info: #22d3ee;
+  --text-0: #f1f7ff;
+  --text-0-rgb: 241, 247, 255;
+  --text-1: #b2c5d9;
+  --text-2: #8198b0;
+  --text-3: #475569;
+  --font-ui: var(--font-body);
+  --accent-info: #45c8ff;
   --accent-good: #22c55e;
   --accent-warn: #f59e0b;
   --accent-bad: #ef4444;
   --accent-link: #60a5fa;
+
+  /* 3. Soft tint text (status chips): 300-scale on dark, 700 on light */
+  --tint-info: #67e8f9;
+  --tint-good: #86efac;
+  --tint-good-soft: #bbf7d0;
+  --tint-warn: #fde68a;
+  --tint-bad: #fca5a5;
+  --tint-link: #dbeafe;
+  --tint-sky: #7dd3fc;
+  --tint-sky-soft: #e0f2fe;
+
+  /* App chrome */
+  --app-bg:
+    radial-gradient(circle at top left, rgba(var(--accent-info-rgb), 0.06), transparent 24rem),
+    radial-gradient(circle at bottom right, rgba(var(--accent-link-rgb), 0.06), transparent 28rem),
+    var(--bg-0);
+  --immersive-bg:
+    radial-gradient(circle at top left, rgba(var(--sky-300-rgb), 0.12), transparent 24rem),
+    radial-gradient(circle at bottom right, rgba(var(--accent-link-rgb), 0.12), transparent 28rem),
+    linear-gradient(180deg, #07101d, #0b1524 52%, #0a1320);
+  --focus-ring: 0 0 0 2px rgba(var(--accent-info-rgb), 0.65);
+
   --font-heading:
-    'Space Grotesk', 'IBM Plex Sans', 'Segoe UI', system-ui, sans-serif;
+    'Space Grotesk', 'IBM Plex Sans', -apple-system, 'Segoe UI', system-ui, sans-serif;
   --font-body:
-    'IBM Plex Sans', 'Inter', 'Segoe UI', system-ui, sans-serif;
+    'IBM Plex Sans', -apple-system, 'Segoe UI', system-ui, sans-serif;
   --font-mono:
     'IBM Plex Mono', 'JetBrains Mono', 'SFMono-Regular', ui-monospace, monospace;
 
   color: var(--text-0);
-  background:
-    radial-gradient(circle at top left, rgba(34, 211, 238, 0.08), transparent 24rem),
-    radial-gradient(circle at bottom right, rgba(96, 165, 250, 0.08), transparent 28rem),
-    var(--bg-0);
+  background: var(--app-bg);
   font: 16px/1.5 var(--font-body);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  color-scheme: dark;
 }
+
+/* ── Light Deck ─────────────────────────────────────────────── */
+:root[data-theme='light'] {
+  --surface-abyss-rgb: 241, 245, 249;
+  --surface-deep-rgb: 255, 255, 255;
+  --surface-ink-rgb: 248, 250, 252;
+  --surface-shell-rgb: 244, 247, 251;
+  --surface-raised-rgb: 226, 232, 240;
+  --edge-strong-rgb: 203, 213, 225;
+  --edge-mid-rgb: 148, 163, 184;
+  --muted-strong-rgb: 71, 85, 105;
+  --muted-rgb: 100, 116, 139;
+  --bright-rgb: 30, 41, 59;
+  --brightest-rgb: 15, 23, 42;
+
+  --accent-info-rgb: 0, 104, 157;
+  --accent-good-rgb: 21, 128, 61;
+  --accent-warn-rgb: 180, 83, 9;
+  --accent-bad-rgb: 220, 38, 38;
+  --accent-link-rgb: 29, 78, 216;
+
+  --bg-0: #eef2f7;
+  --bg-1: #f7f9fc;
+  --bg-2: #ffffff;
+  --line: #cbd5e1;
+  --text-0: #0f1c2e;
+  --text-0-rgb: 15, 28, 46;
+  --text-3: #94a3b8;
+  --green-100-rgb: 20, 83, 45;
+  --green-900-rgb: 220, 252, 231;
+  --sky-200-rgb: 7, 89, 133;
+  --blue-200-rgb: 30, 64, 175;
+  --text-1: #51617a;
+  --text-2: #687b91;
+  --accent-info: #00689d;
+  --accent-good: #15803d;
+  --accent-warn: #b45309;
+  --accent-bad: #dc2626;
+  --accent-link: #1d4ed8;
+
+  --tint-info: #0e7490;
+  --tint-good: #15803d;
+  --tint-good-soft: #166534;
+  --tint-warn: #a16207;
+  --tint-bad: #b91c1c;
+  --tint-link: #1d4ed8;
+  --tint-sky: #0369a1;
+  --tint-sky-soft: #075985;
+
+  --immersive-bg:
+    radial-gradient(circle at top left, rgba(var(--sky-300-rgb), 0.22), transparent 24rem),
+    radial-gradient(circle at bottom right, rgba(var(--accent-link-rgb), 0.1), transparent 28rem),
+    linear-gradient(180deg, #f2f6fb, #e9eef6 52%, #eef2f8);
+  color-scheme: light;
+}
+
+/* ── Night Ops (warm, dark-adapted) ─────────────────────────── */
+:root[data-theme='night'] {
+  --surface-deep-rgb: 22, 16, 8;
+  --surface-ink-rgb: 24, 18, 10;
+  --surface-shell-rgb: 18, 13, 7;
+  --surface-raised-rgb: 41, 32, 18;
+  --edge-strong-rgb: 82, 62, 32;
+  --edge-mid-rgb: 105, 82, 46;
+  --muted-strong-rgb: 139, 116, 78;
+  --muted-rgb: 184, 156, 110;
+  --bright-rgb: 240, 226, 200;
+  --brightest-rgb: 252, 246, 234;
+
+  --accent-info-rgb: 255, 159, 10;
+  --accent-link-rgb: 255, 179, 64;
+  --sky-300-rgb: 255, 196, 110;
+  --sky-400-rgb: 255, 178, 82;
+  --cyan-300-rgb: 255, 205, 130;
+
+  --bg-0: #0c0905;
+  --bg-1: #141008;
+  --bg-2: #1e180d;
+  --line: #4a3a20;
+  --text-0: #f4e8d4;
+  --text-0-rgb: 244, 232, 212;
+  --text-3: #6b5a40;
+  --text-1: #b89c6e;
+  --text-2: #8a7350;
+  --accent-info: #ff9f0a;
+  --accent-link: #ffb340;
+
+  --tint-info: #ffcd82;
+  --tint-link: #ffe1b0;
+  --tint-sky: #ffc46e;
+  --tint-sky-soft: #fff1dc;
+
+  --immersive-bg:
+    radial-gradient(circle at top left, rgba(255, 159, 10, 0.1), transparent 24rem),
+    radial-gradient(circle at bottom right, rgba(255, 179, 64, 0.08), transparent 28rem),
+    linear-gradient(180deg, #0d0a05, #131007 52%, #0f0c06);
+  color-scheme: dark;
+}
+
+/* ── Base ───────────────────────────────────────────────────── */
 
 * {
   box-sizing: border-box;
@@ -39,7 +218,7 @@ html {
 
 body {
   margin: 0;
-  min-height: 100vh;
+  min-height: 100dvh;
 }
 
 body,
@@ -55,7 +234,7 @@ button {
 }
 
 #root {
-  min-height: 100vh;
+  min-height: 100dvh;
 }
 
 a {
@@ -70,4 +249,53 @@ h5,
 h6 {
   font-family: var(--font-heading);
   color: var(--text-0);
+}
+
+::selection {
+  background: rgba(var(--accent-info-rgb), 0.3);
+}
+
+/* Keyboard focus: one consistent ring everywhere, mouse clicks unaffected */
+:where(button, a, input, textarea, select, [tabindex]):focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+/* Slim, theme-aware scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(var(--muted-rgb), 0.35) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(var(--muted-rgb), 0.3);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(var(--muted-rgb), 0.5);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

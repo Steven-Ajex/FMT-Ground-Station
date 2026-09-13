@@ -274,93 +274,41 @@ pub fn manual_control_send(
 }
 
 fn send_targeted_frame_via_transport<F>(
-    udp_runtime: &UdpMavlinkRuntime,
-    tcp_runtime: &TcpMavlinkRuntime,
-    serial_runtime: &SerialMavlinkRuntime,
+    udp: &UdpMavlinkRuntime,
+    tcp: &TcpMavlinkRuntime,
+    serial: &SerialMavlinkRuntime,
     build_frame: F,
 ) -> Result<(), String>
-where
-    F: Fn(u8, u8, u8) -> Vec<u8>,
+where F: Fn(u8, u8, u8) -> Vec<u8>,
 {
-    let (udp_target_system, udp_target_component) = udp_runtime.resolve_target_ids();
-    let udp_sequence = udp_runtime.next_tx_sequence();
-    let udp_frame = build_frame(udp_target_system, udp_target_component, udp_sequence);
-
-    match udp_runtime.send_to_last_peer(&udp_frame) {
-        Ok(_) => {
-            eprintln!("[tauri] command route udp");
-            Ok(())
-        }
-        Err(udp_error) => {
-            let (tcp_target_system, tcp_target_component) = tcp_runtime.resolve_target_ids();
-            let tcp_sequence = tcp_runtime.next_tx_sequence();
-            let tcp_frame = build_frame(tcp_target_system, tcp_target_component, tcp_sequence);
-
-            match tcp_runtime.send(&tcp_frame) {
-                Ok(_) => {
-                    eprintln!("[tauri] command route tcp");
-                    Ok(())
-                }
-                Err(tcp_error) => {
-            let (serial_target_system, serial_target_component) = serial_runtime.resolve_target_ids();
-            let serial_sequence = serial_runtime.next_tx_sequence();
-            let serial_frame =
-                build_frame(serial_target_system, serial_target_component, serial_sequence);
-
-            serial_runtime.send(&serial_frame).map(|_| {
-                eprintln!("[tauri] command route serial");
-            }).map_err(|serial_error| {
-                format!(
-                    "no active MAVLink transport available: udp={udp_error}; tcp={tcp_error}; serial={serial_error}"
-                )
-            })
-                }
-            }
-        }
+    let active = [udp.is_active(), tcp.is_active(), serial.is_active()];
+    if active.iter().filter(|&&v| v).count() != 1 {
+        return Err("commands require exactly one active MAVLink transport; connect a single vehicle link".into());
     }
+    if active[0] {
+        if !udp.has_vehicle() { return Err("UDP vehicle heartbeat is not available".into()); }
+        let (system, component) = udp.resolve_target_ids();
+        return udp.send_to_last_peer(&build_frame(system, component, udp.next_tx_sequence())).map(|_| ());
+    }
+    if active[1] {
+        if !tcp.has_vehicle() { return Err("TCP vehicle heartbeat is not available".into()); }
+        let (system, component) = tcp.resolve_target_ids();
+        return tcp.send(&build_frame(system, component, tcp.next_tx_sequence()));
+    }
+    if !serial.has_vehicle() { return Err("serial vehicle heartbeat is not available".into()); }
+    let (system, component) = serial.resolve_target_ids();
+    serial.send(&build_frame(system, component, serial.next_tx_sequence()))
 }
 
 fn send_untargeted_frame_via_transport<F>(
-    udp_runtime: &UdpMavlinkRuntime,
-    tcp_runtime: &TcpMavlinkRuntime,
-    serial_runtime: &SerialMavlinkRuntime,
+    udp: &UdpMavlinkRuntime,
+    tcp: &TcpMavlinkRuntime,
+    serial: &SerialMavlinkRuntime,
     build_frame: F,
 ) -> Result<(), String>
-where
-    F: Fn(u8) -> Vec<u8>,
+where F: Fn(u8) -> Vec<u8>,
 {
-    let udp_sequence = udp_runtime.next_tx_sequence();
-    let udp_frame = build_frame(udp_sequence);
-
-    match udp_runtime.send_to_last_peer(&udp_frame) {
-        Ok(_) => {
-            eprintln!("[tauri] command route udp");
-            Ok(())
-        }
-        Err(udp_error) => {
-            let tcp_sequence = tcp_runtime.next_tx_sequence();
-            let tcp_frame = build_frame(tcp_sequence);
-
-            match tcp_runtime.send(&tcp_frame) {
-                Ok(_) => {
-                    eprintln!("[tauri] command route tcp");
-                    Ok(())
-                }
-                Err(tcp_error) => {
-            let serial_sequence = serial_runtime.next_tx_sequence();
-            let serial_frame = build_frame(serial_sequence);
-
-            serial_runtime.send(&serial_frame).map(|_| {
-                eprintln!("[tauri] command route serial");
-            }).map_err(|serial_error| {
-                format!(
-                    "no active MAVLink transport available: udp={udp_error}; tcp={tcp_error}; serial={serial_error}"
-                )
-            })
-                }
-            }
-        }
-    }
+    send_targeted_frame_via_transport(udp, tcp, serial, |_, _, sequence| build_frame(sequence))
 }
 
 fn send_parameter_set_via_transport(
@@ -1423,7 +1371,7 @@ fn encode_mavlink_v1_frame(sequence: u8, message_id: u8, crc_extra: u8, payload:
     frame
 }
 
-fn mavlink_x25_checksum(bytes: &[u8], crc_extra: u8) -> u16 {
+pub(crate) fn mavlink_x25_checksum(bytes: &[u8], crc_extra: u8) -> u16 {
     let mut crc = 0xffffu16;
 
     for byte in bytes.iter().copied().chain(std::iter::once(crc_extra)) {
@@ -1455,7 +1403,28 @@ mod tests {
     use crate::telemetry::{UdpMavlinkConfig, UdpMavlinkRuntime};
     use std::net::UdpSocket;
     use std::thread;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
+
+    fn vehicle_heartbeat() -> Vec<u8> {
+        let hex = include_str!("../../tests/fixtures/mavlink-golden.txt").lines().next().unwrap().split_once(' ').unwrap().1;
+        (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i+2], 16).unwrap()).collect()
+    }
+
+    // The runtime may send its immediate GCS heartbeat before the command under test.
+    // Ignore only that known frame; unexpected command frames still fail each test's assertions.
+    fn receive_command_frame(peer: &UdpSocket, buffer: &mut [u8]) -> usize {
+        let deadline = Instant::now() + Duration::from_millis(300);
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(!remaining.is_zero(), "command frame did not arrive before deadline");
+            peer.set_read_timeout(Some(remaining)).expect("set command receive timeout");
+            let (size, _) = peer.recv_from(buffer).expect("receive command frame");
+            if size == 17 && buffer[0] == 0xfe && buffer[1] == 9 && buffer[5] == 0 {
+                continue;
+            }
+            return size;
+        }
+    }
 
     #[test]
     fn accepts_supported_vehicle_actions() {
@@ -1629,7 +1598,7 @@ mod tests {
 
       let peer = UdpSocket::bind("127.0.0.1:0").expect("bind peer socket");
       peer.set_read_timeout(Some(Duration::from_millis(300))).expect("set peer timeout");
-      peer.send_to(&[0xfe, 0x00, 0x00, 0x00], &endpoint).expect("seed runtime peer");
+      peer.send_to(&vehicle_heartbeat(), &endpoint).expect("seed runtime peer");
 
       thread::sleep(Duration::from_millis(80));
 
@@ -1639,7 +1608,7 @@ mod tests {
       }).expect("send vehicle action");
 
       let mut buffer = [0u8; 64];
-      let (size, _) = peer.recv_from(&mut buffer).expect("receive vehicle action packet");
+      let size = receive_command_frame(&peer, &mut buffer);
 
       runtime.close().expect("close runtime");
 
@@ -1667,7 +1636,7 @@ mod tests {
         let peer = UdpSocket::bind("127.0.0.1:0").expect("bind peer");
         peer.set_read_timeout(Some(Duration::from_millis(300)))
             .expect("set peer timeout");
-        peer.send_to(&[0xfe, 0x00, 0x01, 0x11, 0x22, 0x00, 0x00, 0x00], &endpoint)
+        peer.send_to(&vehicle_heartbeat(), &endpoint)
             .expect("seed peer");
         thread::sleep(Duration::from_millis(80));
 
@@ -1680,7 +1649,7 @@ mod tests {
         .expect("send console command");
 
         let mut buffer = [0u8; 128];
-        let (size, _) = peer.recv_from(&mut buffer).expect("receive forwarded console frame");
+        let size = receive_command_frame(&peer, &mut buffer);
         assert_eq!(buffer[5], 126);
         assert_eq!(size, 87);
 
@@ -1734,7 +1703,7 @@ mod tests {
 
       let peer = UdpSocket::bind("127.0.0.1:0").expect("bind peer socket");
       peer.set_read_timeout(Some(Duration::from_millis(300))).expect("set peer timeout");
-      peer.send_to(&[0xfe, 0x00, 0x00, 0x00], &endpoint).expect("seed runtime peer");
+      peer.send_to(&vehicle_heartbeat(), &endpoint).expect("seed runtime peer");
 
       thread::sleep(Duration::from_millis(80));
 
@@ -1744,7 +1713,7 @@ mod tests {
       }).expect("send parameter set");
 
       let mut buffer = [0u8; 64];
-      let (size, _) = peer.recv_from(&mut buffer).expect("receive param set packet");
+      let size = receive_command_frame(&peer, &mut buffer);
 
       runtime.close().expect("close runtime");
 
@@ -1793,7 +1762,7 @@ mod tests {
 
       let peer = UdpSocket::bind("127.0.0.1:0").expect("bind peer socket");
       peer.set_read_timeout(Some(Duration::from_millis(300))).expect("set peer timeout");
-      peer.send_to(&[0xfe, 0x00, 0x00, 0x00], &endpoint).expect("seed runtime peer");
+      peer.send_to(&vehicle_heartbeat(), &endpoint).expect("seed runtime peer");
 
       thread::sleep(Duration::from_millis(80));
 
@@ -1802,7 +1771,7 @@ mod tests {
       }).expect("send parameter request read");
 
       let mut buffer = [0u8; 64];
-      let (size, _) = peer.recv_from(&mut buffer).expect("receive param request read packet");
+      let size = receive_command_frame(&peer, &mut buffer);
 
       runtime.close().expect("close runtime");
 
@@ -1827,14 +1796,14 @@ mod tests {
 
       let peer = UdpSocket::bind("127.0.0.1:0").expect("bind peer socket");
       peer.set_read_timeout(Some(Duration::from_millis(300))).expect("set peer timeout");
-      peer.send_to(&[0xfe, 0x00, 0x00, 0x00], &endpoint).expect("seed runtime peer");
+      peer.send_to(&vehicle_heartbeat(), &endpoint).expect("seed runtime peer");
 
       thread::sleep(Duration::from_millis(80));
 
       send_parameter_request_list(&runtime).expect("send parameter request list");
 
       let mut buffer = [0u8; 64];
-      let (size, _) = peer.recv_from(&mut buffer).expect("receive param request list packet");
+      let size = receive_command_frame(&peer, &mut buffer);
 
       runtime.close().expect("close runtime");
 
@@ -1946,7 +1915,7 @@ mod tests {
 
       let peer = UdpSocket::bind("127.0.0.1:0").expect("bind peer socket");
       peer.set_read_timeout(Some(Duration::from_millis(300))).expect("set peer timeout");
-      peer.send_to(&[0xfe, 0x00, 0x00, 0x00], &endpoint).expect("seed runtime peer");
+      peer.send_to(&vehicle_heartbeat(), &endpoint).expect("seed runtime peer");
 
       thread::sleep(Duration::from_millis(80));
 
@@ -1955,7 +1924,7 @@ mod tests {
       }).expect("send mission count");
 
       let mut buffer = [0u8; 64];
-      let (size, _) = peer.recv_from(&mut buffer).expect("receive mission count packet");
+      let size = receive_command_frame(&peer, &mut buffer);
 
       runtime.close().expect("close runtime");
 
@@ -2056,7 +2025,7 @@ mod tests {
         let peer = UdpSocket::bind("127.0.0.1:0").expect("bind peer socket");
         peer.set_read_timeout(Some(Duration::from_millis(300)))
             .expect("set peer timeout");
-        peer.send_to(&[0xfe, 0x00, 0x00, 0x00], &endpoint)
+        peer.send_to(&vehicle_heartbeat(), &endpoint)
             .expect("seed runtime peer");
 
         thread::sleep(Duration::from_millis(80));
@@ -2074,9 +2043,7 @@ mod tests {
         .expect("send manual control");
 
         let mut buffer = [0u8; 64];
-        let (size, _) = peer
-            .recv_from(&mut buffer)
-            .expect("receive manual control packet");
+        let size = receive_command_frame(&peer, &mut buffer);
 
         runtime.close().expect("close runtime");
 
@@ -2089,5 +2056,23 @@ mod tests {
         assert_eq!(i16::from_le_bytes([buffer[12], buffer[13]]), 100);
         assert_eq!(u16::from_le_bytes([buffer[14], buffer[15]]), 3);
         assert!(size >= 19);
+    }
+}
+
+#[cfg(test)]
+mod routing_tests {
+    use super::*;
+    #[test]
+    fn refuses_ambiguous_active_links_instead_of_falling_through_on_send_error() {
+        let udp = UdpMavlinkRuntime::default();
+        let tcp = TcpMavlinkRuntime::default();
+        let serial = SerialMavlinkRuntime::default();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        udp.open(crate::telemetry::UdpMavlinkConfig { label: "test".into(), protocol: "udp".into(), endpoint: "127.0.0.1:0".into(), baud_rate: None }).unwrap();
+        tcp.open(crate::telemetry::UdpMavlinkConfig { label: "test".into(), protocol: "tcp".into(), endpoint: listener.local_addr().unwrap().to_string(), baud_rate: None }).unwrap();
+        let (_peer, _) = listener.accept().unwrap();
+        let result = send_untargeted_frame_via_transport(&udp, &tcp, &serial, |_| vec![1,2,3]);
+        udp.close().unwrap(); tcp.close().unwrap();
+        assert!(result.is_err(), "a send failure must not reroute a command to another active vehicle link");
     }
 }

@@ -1,4 +1,4 @@
-# FMT Ground Station 当前功能报告
+# Mars Ground Station 当前功能报告
 
 更新时间：2026-04-24
 项目路径：`/Users/stevenajex/FMT/FMT-Ground-Station`
@@ -6,7 +6,7 @@
 
 ## 1. 报告说明
 
-本报告基于 `FMT-Ground-Station` 当前仓库中的实际代码进行整理，重点参考了以下内容：
+本报告基于 `Mars-Ground-Station` 当前仓库中的实际代码进行整理，重点参考了以下内容：
 
 - `src/` 页面、组件、状态和运行时实现
 - `src-tauri/` 的 Tauri 命令与 Rust 侧遥测实现
@@ -17,7 +17,7 @@
 
 ## 2. 项目当前定位
 
-`FMT Ground Station` 已经不是一个单纯的 UI 原型，而是一个面向 `FMT-Firmware` 的桌面地面站工程基线。
+`Mars Ground Station` 已经不是一个单纯的 UI 原型，而是一个面向 `FMT-Firmware` 的桌面地面站工程基线。
 
 当前工程已经具备：
 
@@ -378,9 +378,9 @@ Rust 侧命令路由当前支持在 `UDP`、`TCP`、`Serial` 之间按顺序尝�
 ## 6. 打包与分发现状
 
 - **macOS 构建产物**（§19 Wave 5 S16a）：
-  - `src-tauri/target/release/bundle/macos/FMT Ground Station.app`
-  - `src-tauri/target/release/bundle/dmg/FMT Ground Station_0.0.0_aarch64.dmg`
-  - 已本地安装到 `/Applications/FMT Ground Station.app`
+  - `src-tauri/target/release/bundle/macos/Mars Ground Station.app`
+  - `src-tauri/target/release/bundle/dmg/Mars Ground Station_0.0.0_aarch64.dmg`
+  - 已本地安装到 `/Applications/Mars Ground Station.app`
 - 构建命令：`npm run tauri build`（便捷脚本）或 `cargo tauri build`
 - 主 chunk 大小：1,395 kB（Vite `chunkSizeWarningLimit` 抬升至 1500 kB）
 
@@ -423,7 +423,7 @@ Rust 侧命令路由当前支持在 `UDP`、`TCP`、`Serial` 之间按顺序尝�
 
 ## 9. 当前结论
 
-综合当前代码实现，`FMT-Ground-Station` 已经从 2026-04-12 版的"具备真实链路和真实控制路径的工程地面站基线版本"进一步演进为：
+综合当前代码实现，`Mars-Ground-Station` 已经从 2026-04-12 版的"具备真实链路和真实控制路径的工程地面站基线版本"进一步演进为：
 
 **"功能已相当完整的内部工程版 Ground Station，已有 macOS 打包产物，Wave 2-4 协议对齐全部落地，FMT 专有可见性（Runtime 面板 + VTOL 置信度分类 + Manual-control 仲裁 UX）到位；下一步重点是实机验证、崩溃处理、分发文档、协议契约的剩余固件侧补齐。"**
 

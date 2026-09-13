@@ -1,4 +1,4 @@
-# FMT Ground Station Feature Design
+# Mars Ground Station Feature Design
 
 Last Updated: 2026-04-05
 Project Root: `/Users/stevenajex/FMT/FMT-Ground-Station`
@@ -12,7 +12,7 @@ Firmware Reference: `/Users/stevenajex/FMT/FMT-Firmware`
 
 ## 1. Product Positioning
 
-`FMT Ground Station` is designed as a `QGC-compatible engineering workstation` for `FMT-Firmware`, not as a generic consumer drone app.
+`Mars Ground Station` is designed as a `QGC-compatible engineering workstation` for `FMT-Firmware`, not as a generic consumer drone app.
 
 The product goal is to combine:
 - standard GCS workflows

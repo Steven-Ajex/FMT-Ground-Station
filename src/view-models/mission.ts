@@ -1,3 +1,4 @@
+import { validateWaypointField, type PlannedWaypoint } from './missionPlanning'
 import type {
   MissionDiffFieldDiff,
   GroundStationState,
@@ -236,7 +237,7 @@ export function resolveMissionMapInsertAfterWaypoint(
 }
 
 export function shouldAllowDirectWaypointDrag(
-  planningMode: 'browse' | 'add-after' | 'insert-on-route' | 'move-selected' | 'move-selection' | 'box-select',
+  planningMode: 'browse' | 'add-after' | 'insert-on-route' | 'move-selected' | 'move-selection' | 'box-select' | 'place-pattern',
   selectedWaypointId: string,
   hitWaypointId?: string,
 ) {
@@ -248,7 +249,7 @@ export function shouldAllowDirectWaypointDrag(
 }
 
 export function shouldShowMissionWaypointHoverActions(
-  planningMode: 'browse' | 'add-after' | 'insert-on-route' | 'move-selected' | 'move-selection' | 'box-select',
+  planningMode: 'browse' | 'add-after' | 'insert-on-route' | 'move-selected' | 'move-selection' | 'box-select' | 'place-pattern',
   hoveredWaypointId?: string,
 ) {
   if (!hoveredWaypointId) {
@@ -421,7 +422,7 @@ export function applyMissionWaypointEdit(
           lat: toFiniteNumber(draft.lat, waypoint.lat),
           lon: toFiniteNumber(draft.lon, waypoint.lon),
           alt: toFiniteNumber(draft.alt, waypoint.alt),
-          action: draft.action?.trim() ? draft.action : waypoint.action,
+          action: draft.action !== undefined ? draft.action : waypoint.action,
           acceptanceRadius: toFiniteNumber(draft.acceptanceRadius, waypoint.acceptanceRadius),
           type: draft.type ?? waypoint.type,
         }
@@ -490,40 +491,8 @@ export function addMissionWaypointAt(
   lat: number,
   lon: number,
 ): GroundStationState {
-  const referenceWaypoint = clampReferenceWaypoint(state.mission.waypoints, afterWaypointId)
-  if (!referenceWaypoint) {
-    return state
-  }
-
-  const insertIndex = state.mission.waypoints.findIndex((waypoint) => waypoint.id === referenceWaypoint.id) + 1
-  const newWaypoint: MissionWaypoint = {
-    id: `wp-${Date.now()}`,
-    index: insertIndex + 1,
-    type: 'WAYPOINT',
-    lat: Number(lat.toFixed(5)),
-    lon: Number(lon.toFixed(5)),
-    alt: referenceWaypoint.alt,
-    action: 'Map planned item',
-    status: 'queued',
-    acceptanceRadius: referenceWaypoint.acceptanceRadius,
-    etaSec: referenceWaypoint.etaSec + 45,
-  }
-
-  const nextWaypoints = [...state.mission.waypoints]
-  nextWaypoints.splice(insertIndex, 0, newWaypoint)
-  const reindexed = reindexMissionWaypoints(nextWaypoints, state.mission.currentWaypointId)
-  const label = `Waypoint inserted from map after item ${referenceWaypoint.index}`
-
-  return withMissionFeedback(
-    state,
-    {
-      ...state.mission,
-      syncState: 'dirty',
-      waypoints: reindexed,
-    },
-    label,
-    `${label}: ${newWaypoint.lat.toFixed(5)}, ${newWaypoint.lon.toFixed(5)}`,
-  )
+  const reference = clampReferenceWaypoint(state.mission.waypoints, afterWaypointId)
+  return insertMissionWaypoints(state, afterWaypointId, [{ lat, lon, alt: reference?.alt ?? 50 }])
 }
 
 export function removeMissionWaypoint(
@@ -1247,4 +1216,27 @@ export function buildMissionPlotModel(
     waypointMarkers,
     mapFooterLabel: `Home ${state.gps.homeValid ? 'set' : 'estimated'} / Vehicle ${state.vehicle.mode}`,
   }
+}
+
+export function insertMissionWaypoints(
+  state: GroundStationState,
+  afterWaypointId: string,
+  points: PlannedWaypoint[],
+): GroundStationState {
+  if (state.missionTransfer.active || points.length === 0 || points.length > 100 ||
+      points.some(point => ['lat', 'lon', 'alt'].some(field => validateWaypointField(field, String(point[field as keyof PlannedWaypoint]))))) return state
+  const reference = clampReferenceWaypoint(state.mission.waypoints, afterWaypointId)
+  const insertIndex = reference ? state.mission.waypoints.findIndex(point => point.id === reference.id) + 1 : 0
+  const added: MissionWaypoint[] = points.map((point, index) => ({
+    ...point, id: `wp-${crypto.randomUUID()}`, index: insertIndex + index + 1,
+    type: 'WAYPOINT', action: 'Map planned item', status: 'queued',
+    acceptanceRadius: reference?.acceptanceRadius ?? 5, etaSec: 0,
+  }))
+  const waypoints = [...state.mission.waypoints]
+  waypoints.splice(insertIndex, 0, ...added)
+  const label = `${added.length} waypoint${added.length === 1 ? '' : 's'} added to the local mission`
+  return withMissionFeedback(state, {
+    ...state.mission, syncState: 'dirty',
+    waypoints: reindexMissionWaypoints(waypoints, state.mission.currentWaypointId),
+  }, label, label)
 }

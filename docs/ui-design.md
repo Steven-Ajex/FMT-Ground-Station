@@ -1,4 +1,4 @@
-# FMT Ground Station UI Design
+# Mars Ground Station UI Design
 
 Last Updated: 2026-04-05
 Project Root: `/Users/stevenajex/FMT/FMT-Ground-Station`
@@ -66,7 +66,7 @@ Suggested palette:
 ```text
 +----------------------------------------------------------------------------------------------------------------------+
 | Top Bar                                                                                                              |
-| FMT Ground Station | Vehicle: VTOL-01 | Link: UDP 14550 | Mode: POSCTL | Armed: STANDBY | Battery: 22.8V | Time   |
+| Mars Ground Station | Vehicle: VTOL-01 | Link: UDP 14550 | Mode: POSCTL | Armed: STANDBY | Battery: 22.8V | Time   |
 +----------------------+------------------------------------------------------------------------------------------------+
 | Left Nav             | Main Content                                                                                   |
 |                      |                                                                                                |

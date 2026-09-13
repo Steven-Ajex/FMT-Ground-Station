@@ -81,6 +81,8 @@ describe('createMissionRuntime', () => {
       completed: 1,
     })
 
+    for (let sequence = 1; sequence < harness.getState().mission.waypoints.length; sequence++) await runtime.handleTelemetryEvent({ type: 'missionRequestInt', sequence })
+
     await runtime.handleTelemetryEvent({
       type: 'missionAck',
       result: 0,
@@ -98,6 +100,7 @@ describe('createMissionRuntime', () => {
   })
 
   it('keeps upload accepted when mission ack arrives before the final sendItem continuation settles', async () => {
+    const finalSequence = groundStationStore.getSnapshot().mission.waypoints.length - 1
     let resolveFinalSend: (() => void) | undefined
 
     const bridge: MissionBridge = {
@@ -105,7 +108,7 @@ describe('createMissionRuntime', () => {
       sendCount: vi.fn().mockResolvedValue(undefined),
       requestItem: vi.fn().mockResolvedValue(undefined),
       sendItem: vi.fn().mockImplementation(({ sequence }: { sequence: number }) => {
-        if (sequence !== 3) {
+        if (sequence !== finalSequence) {
           return Promise.resolve(undefined)
         }
 
@@ -124,9 +127,10 @@ describe('createMissionRuntime', () => {
 
     await runtime.upload()
 
+    for (let sequence = 0; sequence < finalSequence; sequence++) await runtime.handleTelemetryEvent({ type: 'missionRequestInt', sequence })
     const finalItemRequest = runtime.handleTelemetryEvent({
       type: 'missionRequestInt',
-      sequence: 3,
+      sequence: finalSequence,
     })
 
     await runtime.handleTelemetryEvent({
@@ -143,7 +147,7 @@ describe('createMissionRuntime', () => {
     expect(harness.getState().missionFeedback.detail).toBe('Vehicle acknowledged mission upload.')
   })
 
-  it('does not leave the mission upload UI pending after the final item is sent', async () => {
+  it('requires vehicle acknowledgement and reports a missing ACK as failure', async () => {
     vi.useFakeTimers()
 
     try {
@@ -169,9 +173,9 @@ describe('createMissionRuntime', () => {
         sequence: finalSequence,
       })
 
-      expect(harness.getState().missionTransfer.active).toBe(false)
-      expect(harness.getState().mission.syncState).toBe('synced')
-      expect(harness.getState().missionFeedback.status).toBe('accepted')
+      expect(harness.getState().missionTransfer.active).toBe(true)
+      expect(harness.getState().mission.syncState).toBe('pending')
+      expect(harness.getState().missionFeedback.status).toBe('pending')
       expect(harness.getState().missionFeedback.detail).toBe(
         'All mission items sent. Waiting for vehicle acknowledgement.',
       )
@@ -184,10 +188,12 @@ describe('createMissionRuntime', () => {
       })
 
       await vi.advanceTimersByTimeAsync(250)
+      expect(harness.getState().missionTransfer.active).toBe(true)
+      await vi.advanceTimersByTimeAsync(UPLOAD_ACK_GRACE_MS)
 
       expect(harness.getState().missionTransfer.active).toBe(false)
-      expect(harness.getState().mission.syncState).toBe('synced')
-      expect(harness.getState().missionFeedback.status).toBe('accepted')
+      expect(harness.getState().mission.syncState).toBe('dirty')
+      expect(harness.getState().missionFeedback.status).toBe('rejected')
       expect(harness.getState().missionFeedback.detail).toContain('Vehicle did not emit MISSION_ACK')
     } finally {
       vi.useRealTimers()
@@ -607,4 +613,60 @@ describe('createMissionRuntime', () => {
     expect(row?.fieldDiffs.some((field) => field.key === 'alt')).toBe(false)
     expect(harness.getState().missionSyncLabel).toContain('alt')
   })
+})
+
+describe('mission transfer isolation', () => {
+  const make = () => {
+    const harness = createStateHarness()
+    const sent: { sequence: number; alt: number }[] = []
+    const bridge: MissionBridge = { requestList: async () => {}, sendCount: async () => {}, requestItem: async () => {}, sendItem: async item => { sent.push(item) }, sendAck: async () => {} }
+    return { harness, sent, runtime: createMissionRuntime({ bridge, getState: harness.getState, setState: harness.setState }) }
+  }
+  it('keeps edits made during upload dirty after snapshot acknowledgement', async () => {
+    const { harness, runtime, sent } = make()
+    const original = harness.getState().mission.waypoints[0].alt
+    await runtime.upload()
+    harness.setState(s => ({ ...s, mission: { ...s.mission, waypoints: s.mission.waypoints.map((p, i) => i ? p : { ...p, alt: original + 20 }) } }))
+    for (let sequence = 0; sequence < harness.getState().mission.waypoints.length; sequence++) await runtime.handleTelemetryEvent({ type: 'missionRequestInt', sequence })
+    await runtime.handleTelemetryEvent({ type: 'missionAck', result: 0 })
+    expect(sent[0].alt).toBe(original)
+    expect(harness.getState().mission.waypoints[0].alt).toBe(original + 20)
+    expect(harness.getState().mission.syncState).toBe('dirty')
+  })
+  it('times out a stalled upload before the final item without accepting a late ACK', async () => {
+    vi.useFakeTimers()
+    try {
+      const { harness, runtime } = make()
+      await runtime.upload()
+      await vi.advanceTimersByTimeAsync(31000)
+      expect(harness.getState().missionTransfer.active).toBe(false)
+      expect(harness.getState().link.ackPending).toBe(0)
+      await runtime.handleTelemetryEvent({ type: 'missionAck', result: 0 })
+      expect(harness.getState().mission.syncState).toBe('dirty')
+    } finally { vi.useRealTimers() }
+  })
+})
+
+it('ignores an early success ACK before the vehicle requests the upload items', async () => {
+  const harness = createStateHarness()
+  const runtime = createMissionRuntime({ getState: harness.getState, setState: harness.setState, bridge: { sendCount: async () => {}, requestList: async () => {}, requestItem: async () => {}, sendItem: async () => {}, sendAck: async () => {} } })
+  await runtime.upload()
+  await runtime.handleTelemetryEvent({ type: 'missionAck', result: 0 })
+  expect(harness.getState().missionTransfer.active).toBe(true)
+  expect(harness.getState().mission.syncState).toBe('pending')
+  runtime.cancelTransfer()
+})
+
+it('cancels an in-flight upload without letting its late continuation restore progress', async () => {
+  const harness = createStateHarness()
+  let finish!: () => void
+  const runtime = createMissionRuntime({ getState: harness.getState, setState: harness.setState, bridge: { sendCount: async () => {}, requestList: async () => {}, requestItem: async () => {}, sendItem: () => new Promise<void>(resolve => { finish = resolve }), sendAck: async () => {} } })
+  await runtime.upload()
+  const pending = runtime.handleTelemetryEvent({ type: 'missionRequestInt', sequence: 0 })
+  runtime.cancelTransfer()
+  finish(); await pending
+  await runtime.handleTelemetryEvent({ type: 'missionAck', result: 0 })
+  expect(harness.getState().missionTransfer.active).toBe(false)
+  expect(harness.getState().mission.syncState).toBe('dirty')
+  expect(harness.getState().link.ackPending).toBe(0)
 })

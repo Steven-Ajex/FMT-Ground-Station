@@ -108,7 +108,7 @@ describe('createUdpMavlinkTransport', () => {
       {
         type: 'status',
         status: 'error',
-        detail: 'Tauri UDP bridge is not available in this runtime yet',
+        detail: 'Tauri UDP packet listener is not available in this runtime yet',
       },
     ])
   })

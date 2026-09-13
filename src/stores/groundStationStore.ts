@@ -14,7 +14,6 @@ const navItems: NavItem[] = [
   'RC / Actuator',
   'Console',
   'Diagnostics',
-  'VTOL',
   'Settings',
 ]
 
@@ -387,6 +386,7 @@ const initialState: GroundStationState = {
     transcript: [],
   },
   vtol: {
+    lastRequestedMode: null,
     currentMode: 'Multicopter',
     expectedMode: 'Multicopter',
     transitionState: 'idle',
@@ -788,7 +788,7 @@ const initialState: GroundStationState = {
   ],
 }
 
-class GroundStationStore {
+export class GroundStationStore {
   private state: GroundStationState = {
     ...structuredClone(initialState),
     settings: applySessionPreferences(structuredClone(initialState.settings)),
@@ -812,11 +812,10 @@ class GroundStationStore {
   }
 
   setState = (updater: (state: GroundStationState) => GroundStationState) => {
-    const nextState = updater(this.state)
-    this.state = {
-      ...nextState,
-      settings: applySessionPreferences(nextState.settings),
-    }
+    // Persisted preferences are hydrated exactly once, in the constructor.
+    // Re-applying them here would overwrite the update that was just made
+    // with the previously persisted values, freezing every tracked setting.
+    this.state = updater(this.state)
     for (const listener of this.listeners) {
       listener()
     }

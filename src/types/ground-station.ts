@@ -8,7 +8,6 @@ export type NavItem =
   | 'RC / Actuator'
   | 'Console'
   | 'Diagnostics'
-  | 'VTOL'
   | 'Settings'
 
 export interface VehicleSummary {
@@ -333,6 +332,7 @@ export interface VtolTransitionCheckpoint {
 }
 
 export interface VtolSnapshot {
+  lastRequestedMode: 'Multicopter' | 'Fixwing' | null
   currentMode: 'Multicopter' | 'Transition Forward' | 'Fixwing' | 'Transition Backward'
   expectedMode: 'Multicopter' | 'Fixwing'
   transitionState: 'idle' | 'forward' | 'backward'

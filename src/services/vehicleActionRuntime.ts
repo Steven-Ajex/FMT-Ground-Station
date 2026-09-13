@@ -417,6 +417,10 @@ export function createVehicleActionRuntime({
 
       setState((state) => ({
         ...state,
+        // Record dispatch intent independently of ACKs and general command feedback.
+        vtol: actionId === 'vtol-transition' || actionId === 'vtol-retransition'
+          ? { ...state.vtol, lastRequestedMode: actionId === 'vtol-transition' ? 'Fixwing' : 'Multicopter' }
+          : state.vtol,
         link: {
           ...state.link,
           ackPending: state.link.ackPending + 1,

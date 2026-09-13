@@ -1,3 +1,5 @@
+import { mavlinkChecksum } from '../protocol/mavlinkStream'
+import metadata from '../protocol/mavlink-metadata.json'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { createMissionRuntime, setActiveMissionRuntime, type MissionBridge } from '../services/missionRuntime'
@@ -15,8 +17,12 @@ function toHex(bytes: number[]) {
 }
 
 function encodeMavlinkV1Packet(messageId: number, payload: number[]) {
+  const meta = (metadata as Record<number, number[]>)[messageId]
+  payload = [...payload]
+  if (meta) { while (payload.length < meta[1]) payload.push(0); payload = payload.slice(0, meta[1]) }
   const header = [0xfe, payload.length, 0x01, 0x01, 0x01, messageId]
-  const checksum = [0x00, 0x00]
+  const crc = mavlinkChecksum([...header.slice(1), ...payload], meta?.[0] ?? 0)
+  const checksum = [crc & 255, crc >> 8]
 
   return toHex([...header, ...payload, ...checksum])
 }
@@ -113,7 +119,7 @@ describe('createMavlinkTelemetryAdapter', () => {
     expect(harness.getState().vehicle.linkLabel).toBe('UDP 14550')
     expect(harness.getState().console.connectionState).toBe('ready')
     expect(harness.getState().console.sessionStage).toBe('link-ready')
-    expect(harness.getState().link.telemetryStable).toBe(true)
+    expect(harness.getState().link.telemetryStable).toBe(false)
     expect(harness.getState().link.vehicleDiscoveryState).toBe('searching')
   })
 
@@ -766,6 +772,7 @@ describe('createMavlinkTelemetryAdapter', () => {
     const harness = createStateHarness()
 
     adapter.start(harness.sink)
+    eventHandler?.({ type: 'packet', peer: '127.0.0.1:14550', size: 17, payloadHex: encodeMavlinkV1Packet(0, [0,0,0,0,2,20,0,4,3]) })
 
     eventHandler?.({
       type: 'packet',
@@ -825,7 +832,7 @@ describe('createMavlinkTelemetryAdapter', () => {
     })
   })
 
-  it('uses packet fallback to finish mission upload when mission ack arrives after backend semantics are active', async () => {
+  it('ignores raw mission ACK on native links and requires the semantic ACK', async () => {
     let eventHandler: ((event: MavlinkTelemetryEvent) => void) | undefined
 
     const transport: MavlinkTelemetryTransport = {
@@ -875,6 +882,10 @@ describe('createMavlinkTelemetryAdapter', () => {
       payloadHex: encodeMavlinkV1Packet(0x2f, [0x01, 0x01, 0x00]),
       peer: '127.0.0.1:5760',
     })
+
+    expect(harness.getState().missionTransfer.active).toBe(true)
+    for (let sequence = 0; sequence < harness.getState().mission.waypoints.length; sequence++) await missionRuntime.handleTelemetryEvent({ type: 'missionRequestInt', sequence })
+    eventHandler?.({ type: 'missionAck', result: 0 })
 
     expect(harness.getState().missionTransfer.active).toBe(false)
     expect(harness.getState().mission.syncState).toBe('synced')
@@ -1035,16 +1046,8 @@ describe('createMavlinkTelemetryAdapter', () => {
         ...encodeUint16(385),
         ...encodeUint16(22800),
         ...encodeInt16(1120),
-        74,
-        0x00,
-        ...encodeUint16(0),
-        ...encodeUint16(0),
-        ...encodeUint16(0),
-        0x00,
-        0x00,
-        0x00,
-        0x00,
-        ...encodeUint16(0),
+        ...Array(12).fill(0),
+         74,
       ]),
       peer: '127.0.0.1:14550',
     })
@@ -1129,9 +1132,8 @@ describe('createMavlinkTelemetryAdapter', () => {
       type: 'packet',
       size: 43,
       payloadHex: encodeMavlinkV1Packet(0x93, [
-        0x00,
-        0x00,
-        0x00,
+        ...encodeInt32(0),
+        ...encodeInt32(0),
         ...encodeInt16(2500),
         ...encodeUint16(3800),
         ...encodeUint16(3810),
@@ -1144,9 +1146,7 @@ describe('createMavlinkTelemetryAdapter', () => {
         ...encodeUint16(0xffff),
         ...encodeUint16(0xffff),
         ...encodeInt16(1120),
-        ...encodeInt32(0),
-        ...encodeInt32(0),
-        74,
+         0, 0, 0, 74,
       ]),
       peer: '127.0.0.1:14550',
     })
@@ -1171,10 +1171,10 @@ describe('createMavlinkTelemetryAdapter', () => {
       payloadHex: encodeMavlinkV1Packet(0x4a, [
         ...encodeFloat32(14.8),
         ...encodeFloat32(12.6),
-        ...encodeInt16(86),
-        ...encodeUint16(42),
         ...encodeFloat32(43.2),
         ...encodeFloat32(-0.4),
+        ...encodeInt16(86),
+        ...encodeUint16(42),
       ]),
       peer: '127.0.0.1:14550',
     })
@@ -1200,12 +1200,12 @@ describe('createMavlinkTelemetryAdapter', () => {
       payloadHex: encodeMavlinkV1Packet(0x3e, [
         ...encodeFloat32(4.2),
         ...encodeFloat32(-1.5),
-        ...encodeInt16(84),
-        ...encodeInt16(88),
-        ...encodeUint16(142),
         ...encodeFloat32(-3.4),
         ...encodeFloat32(1.1),
         ...encodeFloat32(5.6),
+        ...encodeInt16(84),
+        ...encodeInt16(88),
+        ...encodeUint16(142),
       ]),
       peer: '127.0.0.1:14550',
     })
@@ -1379,5 +1379,41 @@ describe('createMavlinkTelemetryAdapter', () => {
     expect(harness.getState().vtol.lastAckAttempt.actionId).toBe('vtol-transition')
     expect(harness.getState().vtol.lastAckAttempt.result).toBe('denied')
     expect(typeof harness.getState().vtol.lastAckAttempt.at).toBe('number')
+  })
+})
+
+describe('MAVLink session liveness', () => {
+  it('requires heartbeat, ages it, and degrades a silent link', async () => {
+    vi.useFakeTimers()
+    let receive!: (event: MavlinkTelemetryEvent) => void
+    const transport: MavlinkTelemetryTransport = { connect: (_c, cb) => { receive = cb; cb({ type: 'status', status: 'connected' }) }, disconnect: () => { receive({ type: 'status', status: 'disconnected' }) } }
+    const harness = createStateHarness()
+    const adapter = createMavlinkTelemetryAdapter({ config: { label: 'test', protocol: 'udp', endpoint: 'test' }, transport })
+    try {
+      adapter.start(harness.sink)
+      expect(harness.getState().link.telemetryStable).toBe(false)
+      receive({ type: 'heartbeat', mode: 'MANUAL', armState: 'DISARMED', mavType: 2 })
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(harness.getState().vehicle.heartbeatAgeMs).toBeGreaterThanOrEqual(2000)
+      expect(harness.getState().link.telemetryStable).toBe(true)
+      await vi.advanceTimersByTimeAsync(4000)
+      expect(harness.getState().link.sessionState).toBe('degraded')
+      expect(harness.getState().link.telemetryStable).toBe(false)
+      expect(harness.getState().link.vehicleDiscoveryState).toBe('stale')
+      adapter.stop()
+      const stopped = harness.getState()
+      await vi.advanceTimersByTimeAsync(10000)
+      receive({ type: 'heartbeat', mode: 'AUTO', armState: 'ARMED', mavType: 2 })
+      expect(harness.getState()).toBe(stopped)
+    } finally { adapter.stop(); vi.useRealTimers() }
+  })
+  it('degrades when an open socket never receives its first heartbeat', async () => {
+    vi.useFakeTimers()
+    const harness = createStateHarness()
+    const adapter = createMavlinkTelemetryAdapter({ config: { label: 'test', protocol: 'udp', endpoint: 'test' }, transport: {
+      connect: (_c, cb) => cb({ type: 'status', status: 'connected' }), disconnect: () => {},
+    } })
+    try { adapter.start(harness.sink); await vi.advanceTimersByTimeAsync(6000); expect(harness.getState().link.sessionState).toBe('degraded') }
+    finally { adapter.stop(); vi.useRealTimers() }
   })
 })

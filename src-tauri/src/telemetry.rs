@@ -1,8 +1,8 @@
-use crate::mavlink::{parse_semantic_event, MavlinkFrameBuffer, MavlinkSemanticEvent};
+use crate::mavlink::{parse_semantic_event, MavlinkFrame, MavlinkFrameBuffer, MavlinkSemanticEvent};
 use serde::{Deserialize, Serialize};
 use serialport::SerialPort;
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream, UdpSocket};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering},
     Arc, Mutex,
@@ -11,7 +11,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 /// Encode a MAVLink v1 GCS heartbeat frame.
-/// Sent at 1 Hz so the firmware's lost-link timer (LOST_RETURN_TIME) never fires.
+/// Advertise GCS presence at 1 Hz while the transport session is active.
 fn gcs_heartbeat_frame(sequence: u8) -> Vec<u8> {
     const MAVLINK_V1_MAGIC: u8 = 0xfe;
     const GCS_SYSID: u8 = 255;
@@ -42,13 +42,7 @@ fn gcs_heartbeat_frame(sequence: u8) -> Vec<u8> {
     ];
     frame.extend_from_slice(&payload);
 
-    // X.25 CRC over header[1..] + payload + crc_extra
-    let mut crc: u16 = 0xffff;
-    for b in frame[1..].iter().copied().chain(std::iter::once(CRC_EXTRA_HEARTBEAT)) {
-        let mut tmp = b ^ (crc as u8);
-        tmp ^= tmp << 4;
-        crc = (crc >> 8) ^ ((tmp as u16) << 8) ^ ((tmp as u16) << 3) ^ ((tmp as u16) >> 4);
-    }
+    let crc = crate::commands::mavlink_x25_checksum(&frame[1..], CRC_EXTRA_HEARTBEAT);
     frame.extend_from_slice(&crc.to_le_bytes());
     frame
 }
@@ -73,6 +67,33 @@ pub struct UdpMavlinkPacketEvent {
 type PacketSink = Arc<dyn Fn(UdpMavlinkPacketEvent) + Send + Sync + 'static>;
 type SemanticSink = Arc<dyn Fn(MavlinkSemanticEvent) + Send + Sync + 'static>;
 
+// One flight controller owns a link until it is closed. Other components may
+// supply telemetry, but cannot replace its heartbeat or acknowledge its commands.
+fn accept_vehicle_frame(frame: &MavlinkFrame, target: &Mutex<Option<(u8, u8)>>) -> bool {
+    let Ok(mut target) = target.lock() else { return false; };
+    let autopilot_heartbeat = frame.message_id == 0 && frame.payload.len() >= 9
+        && frame.payload[5] != 8 && frame.payload[4] != 6 && frame.system_id != 0;
+    if frame.message_id == 0 && !autopilot_heartbeat { return false; }
+    if target.is_none() && autopilot_heartbeat { *target = Some((frame.system_id, frame.component_id)); }
+    let Some((system, component)) = *target else { return false; };
+    if frame.system_id != system { return false; }
+    if matches!(frame.message_id, 0 | 22 | 44 | 47 | 51 | 73 | 77) && frame.component_id != component { return false; }
+    // Transaction replies addressed to a different GCS or mission type are not ours.
+    let address = match frame.message_id {
+        47 => Some((0, 1, Some(3))),
+        44 | 51 => Some((2, 3, Some(4))),
+        73 => Some((32, 33, Some(37))),
+        77 => Some((8, 9, None)),
+        _ => None,
+    };
+    if let Some((sys, comp, mission_type)) = address {
+        if !matches!(frame.payload.get(sys).copied().unwrap_or(0), 0 | 255)
+            || !matches!(frame.payload.get(comp).copied().unwrap_or(0), 0 | 190)
+            || mission_type.is_some_and(|offset| frame.payload.get(offset).copied().unwrap_or(0) != 0) { return false; }
+    }
+    true
+}
+
 pub struct SerialMavlinkRuntime {
     session: Mutex<Option<SerialMavlinkSession>>,
     stats: Arc<UdpMavlinkStats>,
@@ -80,7 +101,7 @@ pub struct SerialMavlinkRuntime {
     semantic_sink: Mutex<SemanticSink>,
     endpoint: Arc<Mutex<Option<String>>>,
     last_target: Arc<Mutex<Option<(u8, u8)>>>,
-    tx_sequence: AtomicU8,
+    tx_sequence: Arc<AtomicU8>,
 }
 
 pub struct TcpMavlinkRuntime {
@@ -90,7 +111,7 @@ pub struct TcpMavlinkRuntime {
     semantic_sink: Mutex<SemanticSink>,
     endpoint: Arc<Mutex<Option<String>>>,
     last_target: Arc<Mutex<Option<(u8, u8)>>>,
-    tx_sequence: AtomicU8,
+    tx_sequence: Arc<AtomicU8>,
 }
 
 pub struct UdpMavlinkRuntime {
@@ -100,7 +121,7 @@ pub struct UdpMavlinkRuntime {
     semantic_sink: Mutex<SemanticSink>,
     last_peer: Arc<Mutex<Option<SocketAddr>>>,
     last_target: Arc<Mutex<Option<(u8, u8)>>>,
-    tx_sequence: AtomicU8,
+    tx_sequence: Arc<AtomicU8>,
 }
 
 struct UdpMavlinkSession {
@@ -139,7 +160,7 @@ impl Default for UdpMavlinkRuntime {
             semantic_sink: Mutex::new(Arc::new(|_event| {})),
             last_peer: Arc::new(Mutex::new(None)),
             last_target: Arc::new(Mutex::new(None)),
-            tx_sequence: AtomicU8::new(0),
+            tx_sequence: Arc::new(AtomicU8::new(0)),
         }
     }
 }
@@ -153,7 +174,7 @@ impl Default for SerialMavlinkRuntime {
             semantic_sink: Mutex::new(Arc::new(|_event| {})),
             endpoint: Arc::new(Mutex::new(None)),
             last_target: Arc::new(Mutex::new(None)),
-            tx_sequence: AtomicU8::new(0),
+            tx_sequence: Arc::new(AtomicU8::new(0)),
         }
     }
 }
@@ -167,7 +188,7 @@ impl Default for TcpMavlinkRuntime {
             semantic_sink: Mutex::new(Arc::new(|_event| {})),
             endpoint: Arc::new(Mutex::new(None)),
             last_target: Arc::new(Mutex::new(None)),
-            tx_sequence: AtomicU8::new(0),
+            tx_sequence: Arc::new(AtomicU8::new(0)),
         }
     }
 }
@@ -185,7 +206,7 @@ impl UdpMavlinkRuntime {
             semantic_sink: Mutex::new(Arc::new(|_event| {})),
             last_peer: Arc::new(Mutex::new(None)),
             last_target: Arc::new(Mutex::new(None)),
-            tx_sequence: AtomicU8::new(0),
+            tx_sequence: Arc::new(AtomicU8::new(0)),
         }
     }
 
@@ -232,11 +253,12 @@ impl UdpMavlinkRuntime {
 
         let worker = thread::spawn(move || {
             let mut buffer = [0u8; 2048];
-            let mut decoder = MavlinkFrameBuffer::default();
+            let mut decoders: std::collections::HashMap<SocketAddr, (MavlinkFrameBuffer, std::time::Instant)> = std::collections::HashMap::new();
 
             while !shutdown.load(Ordering::Relaxed) {
                 match socket.recv_from(&mut buffer) {
                     Ok((size, peer_addr)) => {
+                        if last_peer.lock().ok().and_then(|slot| *slot).is_some_and(|peer| peer != peer_addr) { continue; }
                         let peer = peer_addr.to_string();
                         let packet_index = stats.packet_count.fetch_add(1, Ordering::Relaxed) + 1;
 
@@ -250,19 +272,18 @@ impl UdpMavlinkRuntime {
                             *last_packet_size = Some(size);
                         }
 
-                        if let Ok(mut peer_slot) = last_peer.lock() {
-                            *peer_slot = Some(peer_addr);
+                        let now = std::time::Instant::now();
+                        decoders.retain(|_, (_, seen)| now.duration_since(*seen) < Duration::from_secs(5));
+                        if decoders.len() >= 8 && !decoders.contains_key(&peer_addr) {
+                            if let Some(oldest) = decoders.iter().min_by_key(|(_, (_, seen))| *seen).map(|(peer, _)| *peer) { decoders.remove(&oldest); }
                         }
-
+                        let (decoder, seen) = decoders.entry(peer_addr).or_insert_with(|| (MavlinkFrameBuffer::default(), now));
+                        *seen = now;
                         let frames = decoder.push_bytes(&buffer[..size]);
 
-                        if let Some(frame) = frames.last() {
-                            if let Ok(mut target_slot) = last_target.lock() {
-                                *target_slot = Some((frame.system_id, frame.component_id));
-                            }
-                        }
-
                         for frame in &frames {
+                            if !accept_vehicle_frame(frame, &last_target) { continue; }
+                            if let Ok(mut peer_slot) = last_peer.lock() { *peer_slot = Some(peer_addr); }
                             if let Some(event) = parse_semantic_event(frame) {
                                 if matches!(
                                     event,
@@ -290,11 +311,12 @@ impl UdpMavlinkRuntime {
                     Err(error)
                         if matches!(
                             error.kind(),
-                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted
                         ) => {}
                     Err(_) => break,
                 }
             }
+            shutdown.store(true, Ordering::Relaxed);
         });
 
         Ok(worker)
@@ -354,12 +376,11 @@ impl UdpMavlinkRuntime {
         let hb_socket = Arc::clone(&socket);
         let hb_peer = Arc::clone(&self.last_peer);
         let hb_shutdown = Arc::clone(&shutdown);
+        let hb_sequence = Arc::clone(&self.tx_sequence);
         let heartbeat_worker = thread::spawn(move || {
-            let mut seq: u8 = 0;
             while !hb_shutdown.load(Ordering::Relaxed) {
                 if let Some(peer) = hb_peer.lock().ok().and_then(|s| *s) {
-                    let frame = gcs_heartbeat_frame(seq);
-                    seq = seq.wrapping_add(1);
+                    let frame = gcs_heartbeat_frame(hb_sequence.fetch_add(1, Ordering::Relaxed));
                     let _ = hb_socket.send_to(&frame, peer);
                 }
                 for _ in 0..20 {
@@ -437,6 +458,15 @@ impl UdpMavlinkRuntime {
             .socket
             .send_to(payload, peer)
             .map_err(|error| format!("failed to send UDP MAVLink payload: {error}"))
+    }
+
+    pub(crate) fn is_active(&self) -> bool {
+        self.session.lock().ok().is_some_and(|session| session.is_some())
+    }
+
+    pub(crate) fn has_vehicle(&self) -> bool {
+        self.last_target.lock().ok().is_some_and(|target| target.is_some())
+            && self.session.lock().ok().is_some_and(|session| session.as_ref().is_some_and(|s| !s.shutdown.load(Ordering::Relaxed)))
     }
 
     pub(crate) fn resolve_target_ids(&self) -> (u8, u8) {
@@ -527,13 +557,8 @@ impl SerialMavlinkRuntime {
 
                         let frames = decoder.push_bytes(&buffer[..size]);
 
-                        if let Some(frame) = frames.last() {
-                            if let Ok(mut target_slot) = last_target.lock() {
-                                *target_slot = Some((frame.system_id, frame.component_id));
-                            }
-                        }
-
                         for frame in &frames {
+                            if !accept_vehicle_frame(frame, &last_target) { continue; }
                             if let Some(event) = parse_semantic_event(frame) {
                                 semantic_sink(event);
                             }
@@ -554,11 +579,12 @@ impl SerialMavlinkRuntime {
                     Err(error)
                         if matches!(
                             error.kind(),
-                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted
                         ) => {}
                     Err(_) => break,
                 }
             }
+            shutdown.store(true, Ordering::Relaxed);
         })
     }
 
@@ -612,11 +638,10 @@ impl SerialMavlinkRuntime {
         // Spawn heartbeat sender: sends GCS heartbeat at 1 Hz to prevent firmware lost-link RTL.
         let hb_port = Arc::clone(&port);
         let hb_shutdown = Arc::clone(&shutdown);
+        let hb_sequence = Arc::clone(&self.tx_sequence);
         let heartbeat_worker = thread::spawn(move || {
-            let mut seq: u8 = 0;
             while !hb_shutdown.load(Ordering::Relaxed) {
-                let frame = gcs_heartbeat_frame(seq);
-                seq = seq.wrapping_add(1);
+                let frame = gcs_heartbeat_frame(hb_sequence.fetch_add(1, Ordering::Relaxed));
                 if let Ok(mut p) = hb_port.lock() {
                     let _ = p.write_all(&frame);
                     let _ = p.flush();
@@ -691,6 +716,15 @@ impl SerialMavlinkRuntime {
         Ok(())
     }
 
+    pub(crate) fn is_active(&self) -> bool {
+        self.session.lock().ok().is_some_and(|session| session.is_some())
+    }
+
+    pub(crate) fn has_vehicle(&self) -> bool {
+        self.last_target.lock().ok().is_some_and(|target| target.is_some())
+            && self.session.lock().ok().is_some_and(|session| session.as_ref().is_some_and(|s| !s.shutdown.load(Ordering::Relaxed)))
+    }
+
     pub(crate) fn resolve_target_ids(&self) -> (u8, u8) {
         self.last_target
             .lock()
@@ -717,7 +751,7 @@ impl TcpMavlinkRuntime {
             semantic_sink: Mutex::new(Arc::new(|_event| {})),
             endpoint: Arc::new(Mutex::new(None)),
             last_target: Arc::new(Mutex::new(None)),
-            tx_sequence: AtomicU8::new(0),
+            tx_sequence: Arc::new(AtomicU8::new(0)),
         }
     }
 
@@ -758,6 +792,8 @@ impl TcpMavlinkRuntime {
         endpoint: String,
         last_target: Arc<Mutex<Option<(u8, u8)>>>,
     ) -> Result<JoinHandle<()>, String> {
+        stream.set_write_timeout(Some(Duration::from_millis(500)))
+            .map_err(|error| format!("failed to configure TCP write timeout: {error}"))?;
         stream
             .set_read_timeout(Some(Duration::from_millis(50)))
             .map_err(|error| format!("failed to configure TCP stream timeout: {error}"))?;
@@ -783,13 +819,8 @@ impl TcpMavlinkRuntime {
 
                         let frames = decoder.push_bytes(&buffer[..size]);
 
-                        if let Some(frame) = frames.last() {
-                            if let Ok(mut target_slot) = last_target.lock() {
-                                *target_slot = Some((frame.system_id, frame.component_id));
-                            }
-                        }
-
                         for frame in &frames {
+                            if !accept_vehicle_frame(frame, &last_target) { continue; }
                             if let Some(event) = parse_semantic_event(frame) {
                                 if matches!(
                                     event,
@@ -814,15 +845,16 @@ impl TcpMavlinkRuntime {
                             peer: endpoint.clone(),
                         });
                     }
-                    Ok(_) => {}
+                    Ok(_) => break,
                     Err(error)
                         if matches!(
                             error.kind(),
-                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted
                         ) => {}
                     Err(_) => break,
                 }
             }
+            shutdown.store(true, Ordering::Relaxed);
         });
 
         Ok(worker)
@@ -855,8 +887,20 @@ impl TcpMavlinkRuntime {
             *last_target = None;
         }
 
-        let stream = TcpStream::connect(&config.endpoint)
-            .map_err(|error| format!("failed to connect TCP MAVLink stream: {error}"))?;
+        let addresses = config.endpoint.to_socket_addrs()
+            .map_err(|error| format!("failed to resolve TCP endpoint: {error}"))?;
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        let mut connected = None;
+        let mut last_error = "endpoint has no addresses".to_string();
+        for address in addresses {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() { break; }
+            match TcpStream::connect_timeout(&address, remaining) {
+                Ok(stream) => { connected = Some(stream); break; }
+                Err(error) => last_error = error.to_string(),
+            }
+        }
+        let stream = connected.ok_or_else(|| format!("failed to connect TCP MAVLink stream: {last_error}"))?;
         let receiver_stream = stream
             .try_clone()
             .map_err(|error| format!("failed to clone TCP MAVLink stream: {error}"))?;
@@ -883,11 +927,10 @@ impl TcpMavlinkRuntime {
         // Spawn heartbeat sender: sends GCS heartbeat at 1 Hz to prevent firmware lost-link RTL.
         let hb_stream = Arc::clone(&stream);
         let hb_shutdown = Arc::clone(&shutdown);
+        let hb_sequence = Arc::clone(&self.tx_sequence);
         let heartbeat_worker = thread::spawn(move || {
-            let mut seq: u8 = 0;
             while !hb_shutdown.load(Ordering::Relaxed) {
-                let frame = gcs_heartbeat_frame(seq);
-                seq = seq.wrapping_add(1);
+                let frame = gcs_heartbeat_frame(hb_sequence.fetch_add(1, Ordering::Relaxed));
                 if let Ok(mut s) = hb_stream.lock() {
                     let _ = s.write_all(&frame);
                     let _ = s.flush();
@@ -962,6 +1005,15 @@ impl TcpMavlinkRuntime {
             .map_err(|error| format!("failed to flush TCP MAVLink payload: {error}"))?;
 
         Ok(())
+    }
+
+    pub(crate) fn is_active(&self) -> bool {
+        self.session.lock().ok().is_some_and(|session| session.is_some())
+    }
+
+    pub(crate) fn has_vehicle(&self) -> bool {
+        self.last_target.lock().ok().is_some_and(|target| target.is_some())
+            && self.session.lock().ok().is_some_and(|session| session.as_ref().is_some_and(|s| !s.shutdown.load(Ordering::Relaxed)))
     }
 
     pub(crate) fn resolve_target_ids(&self) -> (u8, u8) {
@@ -1335,5 +1387,77 @@ mod tests {
         assert_eq!(buffer[11], 8);
         assert_eq!(buffer[13], 4);
         assert_eq!(buffer[14], 3);
+    }
+}
+
+#[cfg(test)]
+mod reliability_tests {
+    use super::*;
+    fn heartbeat(system: u8, component: u8, autopilot: u8) -> Vec<u8> {
+        let mut bytes = gcs_heartbeat_frame(0);
+        bytes[3] = system; bytes[4] = component; bytes[10] = 2; bytes[11] = autopilot;
+        let end = bytes.len() - 2;
+        let crc = crate::commands::mavlink_x25_checksum(&bytes[1..end], 50);
+        bytes[end..].copy_from_slice(&crc.to_le_bytes());
+        bytes
+    }
+    #[test]
+    fn udp_target_is_learned_from_valid_autopilot_heartbeat_and_pinned() {
+        let runtime = UdpMavlinkRuntime::default();
+        runtime.open(UdpMavlinkConfig { label: "test".into(), protocol: "udp".into(), endpoint: "127.0.0.1:0".into(), baud_rate: None }).unwrap();
+        let endpoint = runtime.session.lock().unwrap().as_ref().unwrap().socket.local_addr().unwrap();
+        let vehicle = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let other = UdpSocket::bind("127.0.0.1:0").unwrap();
+        other.send_to(&[0xfe, 0, 0, 42, 7, 0, 0, 0], endpoint).unwrap();
+        thread::sleep(Duration::from_millis(70));
+        let garbage_target = *runtime.last_peer.lock().unwrap();
+        vehicle.send_to(&heartbeat(17, 1, 20), endpoint).unwrap();
+        thread::sleep(Duration::from_millis(70));
+        other.send_to(&heartbeat(42, 7, 20), endpoint).unwrap();
+        vehicle.send_to(&heartbeat(17, 100, 8), endpoint).unwrap();
+        thread::sleep(Duration::from_millis(70));
+        let peer = *runtime.last_peer.lock().unwrap();
+        let target = runtime.resolve_target_ids();
+        runtime.close().unwrap();
+        assert_eq!(garbage_target, None, "noise must not learn a command destination");
+        assert_eq!(peer, Some(vehicle.local_addr().unwrap()));
+        assert_eq!(target, (17, 1));
+    }
+    #[test]
+    fn tcp_eof_ends_receiver_and_heartbeat_workers() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let runtime = TcpMavlinkRuntime::default();
+        runtime.open(UdpMavlinkConfig { label: "test".into(), protocol: "tcp".into(), endpoint: listener.local_addr().unwrap().to_string(), baud_rate: None }).unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        stream.shutdown(std::net::Shutdown::Both).unwrap();
+        thread::sleep(Duration::from_millis(150));
+        let ended = runtime.session.lock().unwrap().as_ref().unwrap().worker.is_finished();
+        runtime.close().unwrap();
+        assert!(ended, "EOF must terminate, not busy-spin forever");
+    }
+}
+
+#[cfg(test)]
+mod udp_fragment_tests {
+    use super::*;
+    #[test]
+    fn reassembles_udp_fragments_only_from_the_same_peer() {
+        let runtime = UdpMavlinkRuntime::default();
+        runtime.open(UdpMavlinkConfig { label: "test".into(), protocol: "udp".into(), endpoint: "127.0.0.1:0".into(), baud_rate: None }).unwrap();
+        let endpoint = runtime.session.lock().unwrap().as_ref().unwrap().socket.local_addr().unwrap();
+        let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let other = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let hex = include_str!("../../tests/fixtures/mavlink-golden.txt").lines().next().unwrap().split_once(' ').unwrap().1;
+        let bytes: Vec<u8> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i+2],16).unwrap()).collect();
+        peer.send_to(&bytes[..8], endpoint).unwrap();
+        other.send_to(&bytes[8..], endpoint).unwrap();
+        thread::sleep(Duration::from_millis(70));
+        let mixed = *runtime.last_target.lock().unwrap();
+        peer.send_to(&bytes[8..], endpoint).unwrap();
+        thread::sleep(Duration::from_millis(70));
+        let assembled = *runtime.last_target.lock().unwrap();
+        runtime.close().unwrap();
+        assert_eq!(mixed, None);
+        assert_eq!(assembled, Some((1,1)));
     }
 }

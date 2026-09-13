@@ -1,3 +1,5 @@
+import { mavlinkChecksum } from '../protocol/mavlinkStream'
+import metadata from '../protocol/mavlink-metadata.json'
 import { describe, expect, it } from 'vitest'
 
 import { parseMavlinkPacketFrame } from './mavlinkPacketParser'
@@ -7,8 +9,12 @@ function toHex(bytes: number[]) {
 }
 
 function encodeMavlinkV1Packet(messageId: number, payload: number[]) {
+  const meta = (metadata as Record<number, number[]>)[messageId]
+  payload = [...payload]
+  if (meta) { while (payload.length < meta[1]) payload.push(0); payload = payload.slice(0, meta[1]) }
   const header = [0xfe, payload.length, 0x01, 0x01, 0x01, messageId]
-  const checksum = [0x00, 0x00]
+  const crc = mavlinkChecksum([...header.slice(1), ...payload], meta?.[0] ?? 0)
+  const checksum = [crc & 255, crc >> 8]
 
   return toHex([...header, ...payload, ...checksum])
 }
@@ -176,16 +182,8 @@ describe('parseMavlinkPacketFrame', () => {
       ...encodeUint16(385),
       ...encodeUint16(22800),
       ...encodeInt16(1120),
-      74,
-      0x00,
-      ...encodeUint16(0),
-      ...encodeUint16(0),
-      ...encodeUint16(0),
-      0x00,
-      0x00,
-      0x00,
-      0x00,
-      ...encodeUint16(0),
+      ...Array(12).fill(0),
+       74,
     ]
 
     const events = parseMavlinkPacketFrame({
@@ -594,9 +592,8 @@ describe('parseMavlinkPacketFrame', () => {
 
   it('parses MAVLink v1 battery_status frames into detailed battery telemetry events', () => {
     const payload = [
-      0x00,
-      0x00,
-      0x00,
+      ...encodeInt32(0),
+      ...encodeInt32(0),
       ...encodeInt16(2500),
       ...encodeUint16(3800),
       ...encodeUint16(3810),
@@ -609,9 +606,7 @@ describe('parseMavlinkPacketFrame', () => {
       ...encodeUint16(0xffff),
       ...encodeUint16(0xffff),
       ...encodeInt16(1120),
-      ...encodeInt32(0),
-      ...encodeInt32(0),
-      74,
+       0, 0, 0, 74,
     ]
 
     const events = parseMavlinkPacketFrame({
@@ -665,10 +660,10 @@ describe('parseMavlinkPacketFrame', () => {
     const payload = [
       ...encodeFloat32(14.8),
       ...encodeFloat32(12.6),
-      ...encodeInt16(86),
-      ...encodeUint16(42),
       ...encodeFloat32(43.2),
       ...encodeFloat32(-0.4),
+      ...encodeInt16(86),
+      ...encodeUint16(42),
     ]
 
     const events = parseMavlinkPacketFrame({
@@ -721,7 +716,7 @@ describe('parseMavlinkPacketFrame', () => {
       expect(events[0].positionVerticalVariance).toBeCloseTo(0.11, 3)
       expect(events[0].compassVariance).toBeCloseTo(0.08, 3)
       expect(events[0].terrainAltitudeVariance).toBeCloseTo(0.15, 3)
-      expect(events[0].airspeedVariance).toBeCloseTo(0.2, 3)
+      expect(events[0].airspeedVariance).toBe(0) // MAVLink 1 excludes extension fields.
     }
   })
 
@@ -729,12 +724,12 @@ describe('parseMavlinkPacketFrame', () => {
     const payload = [
       ...encodeFloat32(4.2),
       ...encodeFloat32(-1.5),
-      ...encodeInt16(84),
-      ...encodeInt16(88),
-      ...encodeUint16(142),
       ...encodeFloat32(-3.4),
       ...encodeFloat32(1.1),
       ...encodeFloat32(5.6),
+      ...encodeInt16(84),
+      ...encodeInt16(88),
+      ...encodeUint16(142),
     ]
 
     const events = parseMavlinkPacketFrame({

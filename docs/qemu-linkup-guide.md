@@ -1,11 +1,11 @@
-# FMT Ground Station 联调 `FMT-Firmware QEMU` 指南
+# Mars Ground Station 联调 `FMT-Firmware QEMU` 指南
 
-这份文档说明如何把 `FMT-Firmware/target/qemu/qemu-vexpress-a9` 跑起来，并让 `FMT-Ground-Station` 通过真实 Tauri 传输层接入，而不是回落到浏览器里的 mock telemetry。
+这份文档说明如何把 `FMT-Firmware/target/qemu/qemu-vexpress-a9` 跑起来，并让 `Mars-Ground-Station` 通过真实 Tauri 传输层接入，而不是回落到浏览器里的 mock telemetry。
 
 ## 前提
 
 - `FMT-Firmware` 已经能在 `target/qemu/qemu-vexpress-a9` 下成功 `scons -j4`
-- `FMT-Ground-Station` 已经安装前端依赖，并且本机有 Rust / Cargo / Tauri CLI
+- `Mars-Ground-Station` 已经安装前端依赖，并且本机有 Rust / Cargo / Tauri CLI
 - Ground Station 联调时应使用 Tauri 桌面模式，不要只开 `npm run dev`
 
 原因：
@@ -21,7 +21,7 @@
 
 ## Ground Station 启动
 
-在 `FMT-Ground-Station` 根目录运行：
+在 `Mars-Ground-Station` 根目录运行：
 
 ```bash
 npm install
@@ -199,12 +199,12 @@ cd /path/to/FMT-Firmware/target/qemu/qemu-vexpress-a9
 
 - macOS / Linux:
   - `FMT-Firmware QEMU` 用 `./qemu.sh`
-  - `FMT-Ground-Station` 用 `cargo tauri dev`
+  - `Mars-Ground-Station` 用 `cargo tauri dev`
   - Ground Station 选择 `QEMU Simulation`
 
 - Windows:
   - `FMT-Firmware QEMU` 用 `.\qemu.bat`
-  - `FMT-Ground-Station` 用 Tauri dev 模式
+  - `Mars-Ground-Station` 用 Tauri dev 模式
   - Ground Station 选择 `CUAV WLink WiFi`
 
 如果后面统一了 QEMU 脚本的传输方式，建议优先收敛到同一条链路语义，目前最顺手的是本地 `TCP 5760`。

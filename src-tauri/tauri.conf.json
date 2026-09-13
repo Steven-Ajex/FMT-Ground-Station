@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "FMT Ground Station",
+  "productName": "Mars Ground Station",
   "version": "0.0.0",
   "identifier": "com.fmt.groundstation",
   "build": {
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "FMT Ground Station",
+        "title": "Mars Ground Station",
         "width": 1600,
         "height": 980,
         "resizable": true

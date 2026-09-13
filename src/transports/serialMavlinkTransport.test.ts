@@ -113,7 +113,7 @@ describe('createSerialMavlinkTransport', () => {
       {
         type: 'status',
         status: 'error',
-        detail: 'Tauri serial MAVLink bridge is not available in this runtime yet',
+        detail: 'Tauri serial MAVLink packet listener is not available in this runtime yet',
       },
     ])
   })

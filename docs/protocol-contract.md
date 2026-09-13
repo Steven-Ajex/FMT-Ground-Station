@@ -1,14 +1,14 @@
-# FMT Ground Station ↔ FMT-Firmware Protocol Contract
+# Mars Ground Station ↔ FMT-Firmware Protocol Contract
 
 Last Updated: 2026-04-18
-Owners: jointly maintained by `FMT-Ground-Station` and `FMT-Firmware`. Any firmware PR that changes the GCS channel's message set, ack semantics, or capability advertisement MUST update this document in the same change (or link a follow-up PR).
+Owners: jointly maintained by `Mars-Ground-Station` and `FMT-Firmware`. Any firmware PR that changes the GCS channel's message set, ack semantics, or capability advertisement MUST update this document in the same change (or link a follow-up PR).
 
 ## Purpose
 
-This contract is the single source of truth for which MAVLink messages the `FMT-Ground-Station` (GS) consumes, at what rate `FMT-Firmware` (FW) emits them on the `MAVPROXY_GCS_CHAN` channel, and how the GS degrades when a message is absent. It resolves the historical ambiguity where the GS decodes messages that the firmware does not periodically broadcast, leaving diagnostics panels stuck in "waiting" forever.
+This contract is the single source of truth for which MAVLink messages the `Mars-Ground-Station` (GS) consumes, at what rate `FMT-Firmware` (FW) emits them on the `MAVPROXY_GCS_CHAN` channel, and how the GS degrades when a message is absent. It resolves the historical ambiguity where the GS decodes messages that the firmware does not periodically broadcast, leaving diagnostics panels stuck in "waiting" forever.
 
 When in doubt:
-- "The GS decodes X" lives in `FMT-Ground-Station/src-tauri/src/mavlink.rs` and/or `FMT-Ground-Station/src/adapters/mavlinkPacketParser.ts`
+- "The GS decodes X" lives in `Mars-Ground-Station/src-tauri/src/mavlink.rs` and/or `Mars-Ground-Station/src/adapters/mavlinkPacketParser.ts`
 - "The FW emits X" lives in `FMT-Firmware/src/task/comm/mavgcs.c` under `mavproxy_register_period_msg(MAVPROXY_GCS_CHAN, …)` or as an event-driven send site
 
 ## Channel and target semantics
@@ -145,7 +145,7 @@ Result-code semantics:
 
 ## How to change this contract
 
-1. Edit `FMT-Ground-Station/docs/protocol-contract.md` first — the firmware side cannot describe GS expectations
+1. Edit `Mars-Ground-Station/docs/protocol-contract.md` first — the firmware side cannot describe GS expectations
 2. Make the matching firmware change in `FMT-Firmware/src/task/comm/mavgcs.c`
 3. In the firmware PR description, link back to this document and mention the row(s) that changed
 4. Add or update a GS-side regression test for the message if a parser or state surface is new

@@ -1,8 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 
 import './App.css'
-import { AppTopbar } from './components/AppTopbar'
-import { SidebarRail } from './components/SidebarRail'
+import { WorkspaceShell } from './components/WorkspaceShell'
 import { OverviewPage } from './pages/OverviewPage'
 
 const CalibrationPage = lazy(() =>
@@ -24,10 +23,7 @@ const RcActuatorPage = lazy(() =>
 const SettingsPage = lazy(() =>
   import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })),
 )
-const VtolPage = lazy(() =>
-  import('./pages/VtolPage').then((m) => ({ default: m.VtolPage })),
-)
-import { groundStationStore, useGroundStationStore, useNavItems } from './stores/groundStationStore'
+import { groundStationStore, useGroundStationStore } from './stores/groundStationStore'
 import { createMissionRuntime, setActiveMissionRuntime } from './services/missionRuntime'
 import { createCalibrationRuntime } from './services/calibrationRuntime'
 import { createConsoleRuntime } from './services/consoleRuntime'
@@ -37,17 +33,14 @@ import { setTelemetryAdapter, startTelemetrySession, stopTelemetrySession } from
 import { createTelemetryAdapterForLink, resolveTelemetryConfigForLink } from './services/telemetryProfiles'
 import { persistSessionPreferences } from './services/sessionPreferences'
 import { createVehicleActionRuntime, setActiveVehicleActionRuntime } from './services/vehicleActionRuntime'
-import { debugRuntimeLog } from './bridges/tauriRuntime'
-import {
-  buildPrimaryStats,
-  buildQuickActions,
-  buildSidebarHealth,
-  countChangedParameters,
-} from './view-models/appShell'
+import { debugRuntimeLog, hasTauriRuntime } from './bridges/tauriRuntime'
+import type { PlannedWaypoint } from './view-models/missionPlanning'
+import { shouldReconnectSelectedProfile } from './view-models/operatorWorkspace'
 import { applyParameterEdit } from './view-models/parameters'
 import {
   addMissionWaypoint,
   addMissionWaypointAt,
+  insertMissionWaypoints,
   applyMissionWaypointEdit,
   clearMissionGuard,
   createMissionDownloadGuard,
@@ -63,10 +56,7 @@ import {
 } from './view-models/mission'
 
 function App() {
-  const navItems = useNavItems()
   const state = useGroundStationStore((snapshot) => snapshot)
-  const [showOverviewPages, setShowOverviewPages] = useState(false)
-  const [showOverviewFlightControls, setShowOverviewFlightControls] = useState(false)
   const [consoleDraft, setConsoleDraft] = useState('')
   const [consoleTopicDraft, setConsoleTopicDraft] = useState('')
   const [consoleHistoryCursor, setConsoleHistoryCursor] = useState<number | null>(null)
@@ -111,6 +101,7 @@ function App() {
   const initialAutoConnectDoneRef = useRef(false)
 
   const connectPrimaryLink = () => {
+    if (!hasTauriRuntime()) return
     sessionAttemptedRef.current = true
     const resolvedConfig = resolveTelemetryConfigForLink(primaryLink, { settings: state.settings })
     const adapter = createTelemetryAdapterForLink(primaryLink, { settings: state.settings })
@@ -207,6 +198,7 @@ function App() {
       return
     }
 
+    if (!shouldReconnectSelectedProfile(groundStationStore.getSnapshot().link.sessionState, hasTauriRuntime())) return
     userDisconnectedRef.current = false
     groundStationStore.setState((current) => ({
       ...current,
@@ -229,8 +221,14 @@ function App() {
     persistSessionPreferences(state)
   }, [state.settings])
 
+  const themeMode = state.settings.themeMode
   useEffect(() => {
-    if (state.link.sessionState === 'connected') {
+    document.documentElement.dataset.theme =
+      themeMode === 'Light Deck' ? 'light' : themeMode === 'Night Ops' ? 'night' : 'dark'
+  }, [themeMode])
+
+  useEffect(() => {
+    if (state.link.sessionState === 'connected' && state.link.telemetryStable) {
       if (reconnectTimerRef.current) {
         clearTimeout(reconnectTimerRef.current)
         reconnectTimerRef.current = null
@@ -331,6 +329,7 @@ function App() {
     state.link.lastError,
     state.link.reconnectAttempt,
     state.link.sessionState,
+    state.link.telemetryStable,
   ])
 
   useEffect(
@@ -376,21 +375,15 @@ function App() {
     setSelectedMissionWaypointId(state.mission.currentWaypointId)
   }, [state.mission.currentWaypointId])
 
-  const primaryStats = buildPrimaryStats(state)
-  const quickActions = buildQuickActions(state)
-  const changedCount = countChangedParameters(state)
 
-  const isOverviewPage = state.activePage === 'Overview'
   const isParametersPage = state.activePage === 'Parameters'
   const isMissionPage = state.activePage === 'Mission'
   const isRcActuatorPage = state.activePage === 'RC / Actuator'
   const isConsolePage = state.activePage === 'Console'
-  const isVtolPage = state.activePage === 'VTOL'
   const isDiagnosticsPage = state.activePage === 'Diagnostics'
   const isCalibrationPage = state.activePage === 'Calibration'
   const isSettingsPage = state.activePage === 'Settings'
 
-  const sidebarHealth = buildSidebarHealth(state, changedCount)
   const consoleRuntime = createConsoleRuntime({
     setState: groundStationStore.setState,
   })
@@ -401,13 +394,6 @@ function App() {
     getState: groundStationStore.getSnapshot,
     setState: groundStationStore.setState,
   })
-
-  useEffect(() => {
-    if (!isOverviewPage) {
-      setShowOverviewPages(false)
-      setShowOverviewFlightControls(false)
-    }
-  }, [isOverviewPage])
 
   const handleQuickAction = async (actionId: string) => {
     if (actionId === 'link') {
@@ -444,14 +430,6 @@ function App() {
     )
   }
 
-  const handleOverviewQuickAction = async (actionId: string) => {
-    if (actionId !== 'link' && actionId !== 'arm-toggle') {
-      setShowOverviewFlightControls(false)
-    }
-
-    await handleQuickAction(actionId)
-  }
-
   const handleVtolAction = async (actionId: 'vtol-transition' | 'vtol-retransition') => {
     await vehicleActionRuntime.execute(actionId)
     groundStationStore.setState((current) => ({
@@ -483,6 +461,7 @@ function App() {
     userDisconnectedRef.current = false
     groundStationStore.setState((current) => ({
       ...current,
+      vehicle: { ...current.vehicle, linkLabel },
       settings: {
         ...current.settings,
         entries: current.settings.entries.map((entry) =>
@@ -575,6 +554,14 @@ function App() {
     if (nextWaypoint) {
       setSelectedMissionWaypointId(nextWaypoint.id)
     }
+  }
+
+  const handleMissionPatternInsert = (afterWaypointId: string, points: PlannedWaypoint[]) => {
+    const current = groundStationStore.getSnapshot()
+    const next = insertMissionWaypoints(current, afterWaypointId, points)
+    const added = next.mission.waypoints.find(point => !current.mission.waypoints.some(existing => existing.id === point.id))
+    groundStationStore.setState(() => next)
+    if (added) setSelectedMissionWaypointId(added.id)
   }
 
   const handleMissionWaypointDelete = (waypointId: string) => {
@@ -737,11 +724,6 @@ function App() {
     groundStationStore.setActivePage(page)
   }
 
-  const handleOverviewSelectPage = (page: typeof state.activePage) => {
-    setShowOverviewPages(false)
-    handleSelectPage(page)
-  }
-
   const handleDownloadMission = async () => {
     if (state.mission.syncState === 'dirty') {
       groundStationStore.setState((current) => createMissionDownloadGuard(current))
@@ -810,216 +792,9 @@ function App() {
     missionRuntime.keepVehicleMissionDiffField(index, field)
   }
 
-  const overviewLinkAction = quickActions.find((action) => action.id === 'link')
-  const overviewArmAction = quickActions.find((action) => action.id === 'arm-toggle')
-  const overviewFlightActions = quickActions.filter((action) =>
-    ['takeoff', 'land', 'hold', 'return'].includes(action.id),
-  )
-  const overviewVehicleLabel = state.vehicle.discovered ? state.vehicle.vehicleName : 'Awaiting Vehicle'
-  const overviewVehicleSubLabel =
-    state.link.sessionState === 'connected'
-      ? state.link.vehicleDiscoveryState === 'discovered'
-        ? state.vehicle.linkLabel
-        : `${state.vehicle.linkLabel} / waiting for heartbeat`
-      : `${state.vehicle.linkLabel} / ${state.link.sessionState}`
-  const overviewModeActions = [
-    { id: 'mode-manual' as const, label: 'Manual' },
-    { id: 'mode-stabilize' as const, label: 'Stabilize' },
-    { id: 'mode-altitude' as const, label: 'Altitude' },
-    { id: 'mode-position' as const, label: 'Position' },
-    { id: 'mode-mission' as const, label: 'Mission' },
-    { id: 'mode-offboard' as const, label: 'Offboard' },
-  ]
-  const overviewPageGroups = [
-    {
-      label: 'Operations',
-      items: ['Mission', 'Parameters', 'Calibration', 'VTOL'] as const,
-    },
-    {
-      label: 'Engineering',
-      items: ['RC / Actuator', 'Console', 'Diagnostics', 'Settings'] as const,
-    },
-  ]
-
-  if (isOverviewPage) {
-    return (
-      <div className="immersive-shell">
-        <OverviewPage state={state} />
-
-        <div className="immersive-corner immersive-corner-top-left">
-          <div className="immersive-brand-panel">
-            <div className="brand-mark">FG</div>
-            <div className="immersive-brand-copy">
-              <p className="eyebrow">FMT Ground Station</p>
-              <strong>{overviewVehicleLabel}</strong>
-              <span>{overviewVehicleSubLabel}</span>
-            </div>
-          </div>
-        </div>
-
-        <div className="immersive-corner immersive-corner-top-right">
-          <div className="immersive-toolbar">
-            {overviewLinkAction ? (
-              <button
-                className={`immersive-pill-button immersive-pill-button-${overviewLinkAction.tone}`}
-                disabled={overviewLinkAction.disabled}
-                onClick={() => void handleOverviewQuickAction(overviewLinkAction.id)}
-              >
-                <span className="immersive-pill-caption">Link</span>
-                <strong>{overviewLinkAction.label}</strong>
-                <small>{state.link.sessionState}</small>
-              </button>
-            ) : null}
-
-            {overviewArmAction ? (
-              <button
-                className={`immersive-pill-button immersive-pill-button-${overviewArmAction.tone}`}
-                disabled={overviewArmAction.disabled}
-                onClick={() => void handleOverviewQuickAction(overviewArmAction.id)}
-              >
-                <span className="immersive-pill-caption">Vehicle</span>
-                <strong>{overviewArmAction.label}</strong>
-                <small>{state.vehicle.armState}</small>
-              </button>
-            ) : null}
-
-            <button
-              className={`immersive-icon-button ${showOverviewFlightControls ? 'active' : ''}`}
-              onClick={() => {
-                setShowOverviewFlightControls((current) => !current)
-                setShowOverviewPages(false)
-              }}
-            >
-              <span className="immersive-icon immersive-icon-control" aria-hidden="true">
-                <span />
-                <span />
-                <span />
-              </span>
-              <span>Control</span>
-            </button>
-
-            <button
-              className={`immersive-icon-button ${showOverviewPages ? 'active' : ''}`}
-              onClick={() => {
-                setShowOverviewPages((current) => !current)
-                setShowOverviewFlightControls(false)
-              }}
-            >
-              <span className="immersive-icon immersive-icon-menu" aria-hidden="true">
-                <span />
-                <span />
-                <span />
-                <span />
-              </span>
-              <span>Menu</span>
-            </button>
-          </div>
-
-          {showOverviewFlightControls ? (
-            <div className="immersive-menu-panel">
-              <div className="immersive-menu-section">
-                <p className="panel-label">Vehicle Actions</p>
-                <p className="immersive-menu-caption">
-                  Keep the primary map visible while sending only the essential flight commands.
-                </p>
-                <div className="immersive-action-grid">
-                  {overviewFlightActions.map((action) => (
-                    <button
-                      key={action.id}
-                      className={`immersive-menu-button immersive-menu-button-${action.tone}`}
-                      disabled={action.disabled}
-                      onClick={() => void handleOverviewQuickAction(action.id)}
-                    >
-                      {action.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="immersive-menu-section">
-                <p className="panel-label">Flight Modes</p>
-                <p className="immersive-menu-caption">
-                  Manual, stabilized, altitude, position, mission, and offboard mode shortcuts.
-                </p>
-                <div className="immersive-mode-grid">
-                  {overviewModeActions.map((action) => (
-                    <button
-                      key={action.id}
-                      className={`immersive-menu-button ${
-                        state.vehicleActionFeedback.actionId === action.id &&
-                        state.vehicleActionFeedback.status === 'pending'
-                          ? 'is-pending'
-                          : ''
-                      }`}
-                      disabled={state.vehicleActionFeedback.status === 'pending'}
-                      onClick={() => void handleOverviewQuickAction(action.id)}
-                    >
-                      {action.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-          ) : null}
-
-          {showOverviewPages ? (
-            <div className="immersive-menu-panel">
-              {overviewPageGroups.map((group) => (
-                <div key={group.label} className="immersive-menu-section">
-                  <p className="panel-label">{group.label}</p>
-                  <div className="immersive-page-grid">
-                    {group.items.map((item) => (
-                      <button
-                        key={item}
-                        className="immersive-menu-button immersive-page-button"
-                        onClick={() => handleOverviewSelectPage(item)}
-                      >
-                        {item}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              ))}
-            </div>
-          ) : null}
-
-        </div>
-
-        {state.vehicleActionFeedback.status !== 'idle' ? (
-          <div className="immersive-corner immersive-corner-top-center">
-            <div
-              className={`immersive-feedback-panel immersive-feedback-panel-${state.vehicleActionFeedback.status}`}
-            >
-              <strong>{state.vehicleActionFeedback.label}</strong>
-              <span>{state.vehicleActionFeedback.detail}</span>
-            </div>
-          </div>
-        ) : null}
-      </div>
-    )
-  }
-
   return (
-    <div className="shell">
-      <AppTopbar
-        activePage={state.activePage}
-        primaryStats={primaryStats}
-        quickActions={quickActions}
-        actionFeedback={state.vehicleActionFeedback}
-        onQuickAction={handleQuickAction}
-      />
-
-      <div className="workspace">
-        <SidebarRail
-          navItems={navItems}
-          activePage={state.activePage}
-          healthLabel={sidebarHealth.label}
-          metrics={sidebarHealth.metrics}
-          onSelectPage={handleSelectPage}
-        />
-
-        <main className="content">
-          <Suspense fallback={<div className="page-suspense">Loading…</div>}>
+    <WorkspaceShell state={state} onSelectPage={handleSelectPage} onQuickAction={handleQuickAction} onPageError={() => manualControlRuntime.setEnabled(false)}>
+          <Suspense fallback={<div className="workspace-loading" role="status"><span /><span /><span /><p>Opening workspace…</p></div>}>
           {isParametersPage ? (
             <ParametersPage
               state={state}
@@ -1049,6 +824,7 @@ function App() {
               onEditWaypoint={handleMissionWaypointEdit}
               onAddWaypoint={handleMissionWaypointAdd}
               onAddWaypointAt={handleMissionWaypointAddAt}
+              onInsertPattern={handleMissionPatternInsert}
               onDeleteWaypoint={handleMissionWaypointDelete}
               onBulkDeleteWaypoints={handleMissionWaypointBulkDelete}
               onMoveWaypoint={handleMissionWaypointMove}
@@ -1090,14 +866,8 @@ function App() {
               onStopTopicMonitor={(topic) => void consoleRuntime.stopEcho(topic)}
               onRetryFailedCommand={() => void consoleRuntime.retryLastFailed()}
             />
-          ) : isVtolPage ? (
-            <VtolPage
-              state={state}
-              onVehicleAction={handleVtolAction}
-              onOverrideToggle={handleVtolOverrideToggle}
-            />
           ) : isDiagnosticsPage ? (
-            <DiagnosticsPage state={state} />
+            <DiagnosticsPage state={state} onOpenParameters={() => handleSelectPage('Parameters')} />
           ) : isSettingsPage ? (
             <SettingsPage
               state={state}
@@ -1119,12 +889,10 @@ function App() {
               onDisconnect={disconnectPrimaryLink}
             />
           ) : (
-            <OverviewPage state={state} />
+            <OverviewPage state={state} onOpenSettings={() => handleSelectPage('Settings')} onOpenMission={() => handleSelectPage('Mission')} onOpenDiagnostics={() => handleSelectPage('Diagnostics')} onVtolAction={handleVtolAction} onVtolOverrideToggle={handleVtolOverrideToggle} />
           )}
           </Suspense>
-        </main>
-      </div>
-    </div>
+    </WorkspaceShell>
   )
 }
 

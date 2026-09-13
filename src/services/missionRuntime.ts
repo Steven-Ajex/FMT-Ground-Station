@@ -9,6 +9,8 @@ export type MissionBridge = TauriMissionBridge
 type UploadSession = {
   direction: 'upload'
   count: number
+  waypoints: MissionWaypoint[]
+  requested: Set<number>
 }
 
 type DownloadSession = {
@@ -20,7 +22,9 @@ type DownloadSession = {
 type TransferSession = UploadSession | DownloadSession | null
 
 let activeMissionRuntime: ReturnType<typeof createMissionRuntime> | undefined
-export const UPLOAD_ACK_GRACE_MS = 1800
+export const UPLOAD_ACK_GRACE_MS = 3000
+const TRANSFER_IDLE_TIMEOUT_MS = 10000
+const TRANSFER_TOTAL_TIMEOUT_MS = 120000
 
 function makeTimeLabel(date: Date) {
   const pad2 = (value: number) => value.toString().padStart(2, '0')
@@ -206,6 +210,20 @@ export function createMissionRuntime({
   let downloadBaseline: MissionWaypoint[] = []
   let downloadBaselineMission: GroundStationState['mission'] | null = null
   let downloadMergeReference: GroundStationState['mission'] | null = null
+  let transferIdleTimer: ReturnType<typeof setTimeout> | undefined
+  let transferTotalTimer: ReturnType<typeof setTimeout> | undefined
+  const clearTransferTimers = () => { clearTimeout(transferIdleTimer); clearTimeout(transferTotalTimer); clearUploadAckFallbackTimer() }
+  const armTransferTimeout = (resetTotal = false) => {
+    const session = transfer
+    clearTimeout(transferIdleTimer)
+    const expire = () => {
+      if (!session || transfer !== session) return
+      transfer = null
+      failMissionAction('Mission transfer timed out. Vehicle state is unconfirmed; read back before retrying.')
+    }
+    transferIdleTimer = setTimeout(expire, TRANSFER_IDLE_TIMEOUT_MS)
+    if (resetTotal) { clearTimeout(transferTotalTimer); transferTotalTimer = setTimeout(expire, TRANSFER_TOTAL_TIMEOUT_MS) }
+  }
   let uploadAckFallbackTimer: ReturnType<typeof setTimeout> | null = null
 
   const clearUploadAckFallbackTimer = () => {
@@ -326,7 +344,7 @@ export function createMissionRuntime({
   }
 
   const failMissionAction = (text: string) => {
-    clearUploadAckFallbackTimer()
+    clearTransferTimers()
     setState((state) => ({
       ...state,
       mission: {
@@ -353,14 +371,15 @@ export function createMissionRuntime({
   }
 
   const finalizeUpload = (result: number, detail: string, summary: string) => {
-    clearUploadAckFallbackTimer()
+    clearTransferTimers()
+    const uploaded = transfer?.direction === 'upload' ? transfer.waypoints.map(toMissionItemRequest) : []
     transfer = null
     setState((state) => ({
       ...state,
       mission: {
         ...state.mission,
         planName: resolveMissionPlanName('local', state.mission.waypoints.length),
-        syncState: result === 0 ? 'synced' : 'dirty',
+        syncState: result === 0 && JSON.stringify(state.mission.waypoints.map(toMissionItemRequest)) === JSON.stringify(uploaded) ? 'synced' : 'dirty',
       },
       missionTransfer: {
         active: false,
@@ -387,7 +406,14 @@ export function createMissionRuntime({
     writeMissionStatus(summary, result === 0 ? 'good' : 'warn')
   }
 
+  const cancelTransfer = (detail = 'Mission transfer cancelled because the link session ended.') => {
+    if (!transfer) return
+    transfer = null
+    failMissionAction(detail)
+  }
+
   return {
+    cancelTransfer,
     async validate() {
       const result = buildMissionValidation(getState())
       applyValidationResult(result)
@@ -413,6 +439,7 @@ export function createMissionRuntime({
       }
     },
     clearLocal() {
+      cancelTransfer('Local mission cleared during transfer.')
       transfer = null
       setState((state) => ({
         ...state,
@@ -706,7 +733,8 @@ export function createMissionRuntime({
       writeMissionStatus(`Vehicle ${field} accepted for row ${index}`, 'good')
     },
     async upload() {
-      clearUploadAckFallbackTimer()
+      if (transfer) return
+      clearTransferTimers()
       const state = getState()
       const validation = buildMissionValidation(state)
       applyValidationResult(validation)
@@ -718,6 +746,8 @@ export function createMissionRuntime({
       transfer = {
         direction: 'upload',
         count: state.mission.waypoints.length,
+        waypoints: structuredClone(state.mission.waypoints),
+        requested: new Set(),
       }
 
       setState((current) => ({
@@ -751,10 +781,14 @@ export function createMissionRuntime({
         missionSyncLabel: `Mission upload started: ${state.mission.waypoints.length} item(s) advertised`,
       }))
 
+      const session = transfer
+      armTransferTimeout(true)
       try {
         await resolvedBridge.sendCount({ count: state.mission.waypoints.length })
+        if (transfer !== session) return
         writeMissionStatus(`Mission upload started: ${state.mission.waypoints.length} item(s) advertised`, 'info')
       } catch (error) {
+        if (transfer !== session) return
         transfer = null
         failMissionAction(
           `Mission upload failed to start: ${describeInvokeError(error)}`,
@@ -762,7 +796,8 @@ export function createMissionRuntime({
       }
     },
     async download() {
-      clearUploadAckFallbackTimer()
+      if (transfer) return
+      clearTransferTimers()
       downloadBaselineMission = structuredClone(getState().mission)
       downloadMergeReference = structuredClone(getState().mission)
       downloadBaseline = structuredClone(getState().mission.waypoints)
@@ -802,10 +837,14 @@ export function createMissionRuntime({
         missionSyncLabel: 'Mission download requested: waiting for vehicle mission count',
       }))
 
+      const session = transfer
+      armTransferTimeout(true)
       try {
         await resolvedBridge.requestList()
+        if (transfer !== session) return
         writeMissionStatus('Mission download requested: waiting for vehicle mission count', 'info')
       } catch (error) {
+        if (transfer !== session) return
         transfer = null
         failMissionAction(
           `Mission download failed to start: ${describeInvokeError(error)}`,
@@ -814,19 +853,23 @@ export function createMissionRuntime({
     },
     async handleTelemetryEvent(event: MavlinkTelemetryEvent) {
       if (event.type === 'missionRequestInt' && transfer?.direction === 'upload') {
-        const uploadCount = transfer.count
+        const session = transfer
+        const uploadCount = session.count
         const isFinalUploadItem = event.sequence + 1 >= uploadCount
         const awaitingUploadAck = isFinalUploadItem && uploadAckFallbackTimer != null
-        const waypoint = getState().mission.waypoints[event.sequence]
+        const waypoint = session.waypoints[event.sequence]
         if (!waypoint) {
           writeMissionStatus(`Vehicle requested missing mission item ${event.sequence + 1}`, 'warn')
           return
         }
 
+        session.requested.add(event.sequence)
+        if (isFinalUploadItem) clearUploadAckFallbackTimer()
+        armTransferTimeout()
         try {
           await resolvedBridge.sendItem(toMissionItemRequest(waypoint, event.sequence))
 
-          if (transfer?.direction !== 'upload' || transfer.count !== uploadCount) {
+          if (transfer !== session) {
             return
           }
 
@@ -834,12 +877,12 @@ export function createMissionRuntime({
             ...state,
             mission: {
               ...state.mission,
-              syncState: isFinalUploadItem ? 'synced' : state.mission.syncState,
+              syncState: 'pending',
             },
             missionTransfer: {
               ...state.missionTransfer,
-              active: isFinalUploadItem ? false : true,
-              direction: isFinalUploadItem ? 'idle' : 'upload',
+              active: true,
+              direction: 'upload',
               completed: Math.min(event.sequence + 1, uploadCount),
               total: uploadCount,
               phase: awaitingUploadAck
@@ -849,7 +892,7 @@ export function createMissionRuntime({
                 : `Streaming mission item ${event.sequence + 1} of ${uploadCount}`,
             },
             missionFeedback: buildMissionFeedback(
-              isFinalUploadItem ? 'accepted' : 'pending',
+              'pending',
               'Upload Mission',
               awaitingUploadAck || isFinalUploadItem
                 ? 'All mission items sent. Waiting for vehicle acknowledgement.'
@@ -860,20 +903,22 @@ export function createMissionRuntime({
               : `Mission upload streaming item ${event.sequence + 1}/${uploadCount}`,
           }))
 
-          if (isFinalUploadItem && !awaitingUploadAck) {
+          if (isFinalUploadItem) {
+            clearUploadAckFallbackTimer()
             uploadAckFallbackTimer = setTimeout(() => {
-              if (transfer?.direction !== 'upload' || transfer.count !== uploadCount) {
+              if (transfer !== session) {
                 return
               }
 
               finalizeUpload(
-                0,
-                `Vehicle did not emit MISSION_ACK within ${Math.round(UPLOAD_ACK_GRACE_MS / 1000)} s after the final item. Upload finalized from complete item stream.`,
-                'Mission upload finalized after complete item stream',
+                1,
+                `Vehicle did not emit MISSION_ACK within ${Math.round(UPLOAD_ACK_GRACE_MS / 1000)} s after the final item. Upload is unconfirmed; read back the vehicle mission before retrying.`,
+                'Mission upload unconfirmed: acknowledgement timeout',
               )
             }, UPLOAD_ACK_GRACE_MS)
           }
         } catch (error) {
+          if (transfer !== session) return
           transfer = null
           failMissionAction(
             `Mission upload item ${event.sequence + 1} failed: ${describeInvokeError(error)}`,
@@ -883,6 +928,7 @@ export function createMissionRuntime({
       }
 
       if (event.type === 'missionAck' && transfer?.direction === 'upload') {
+        if (event.result === 0 && transfer.requested.size !== transfer.count) return
         finalizeUpload(
           event.result,
           event.result === 0
@@ -896,10 +942,15 @@ export function createMissionRuntime({
       }
 
       if (event.type === 'missionCount' && transfer?.direction === 'download') {
+        const session = transfer
+        if (!Number.isInteger(event.count) || event.count < 0 || event.count > 65535) return
         transfer.expectedCount = event.count
+        armTransferTimeout()
 
         if (event.count === 0) {
+          clearTransferTimers()
           transfer = null
+          void resolvedBridge.sendAck({ result: 0 }).catch(() => undefined)
           const missionDiff = buildMissionDiffSummary(downloadBaseline, [])
           setState((state) => ({
             ...state,
@@ -940,6 +991,7 @@ export function createMissionRuntime({
 
         try {
           await resolvedBridge.requestItem({ sequence: 0 })
+          if (transfer !== session) return
           setState((state) => ({
             ...state,
             missionTransfer: {
@@ -957,6 +1009,7 @@ export function createMissionRuntime({
             missionSyncLabel: `Mission download started: ${event.count} item(s) reported by vehicle`,
           }))
         } catch (error) {
+          if (transfer !== session) return
           transfer = null
           failMissionAction(
             `Mission download request failed: ${describeInvokeError(error)}`,
@@ -966,15 +1019,19 @@ export function createMissionRuntime({
       }
 
       if (event.type === 'missionItemInt' && transfer?.direction === 'download') {
+        const session = transfer
+        const expectedCount = session.expectedCount
+        if (expectedCount === null || !Number.isInteger(event.sequence) || event.sequence < 0 || event.sequence >= expectedCount) return
         const downloaded = fromMissionItemEvent(event)
-        transfer.items[event.sequence] = downloaded
-
-        const expectedCount = transfer.expectedCount ?? transfer.items.length
-        const nextSequence = event.sequence + 1
+        session.items[event.sequence] = downloaded
+        armTransferTimeout()
+        let nextSequence = 0
+        while (nextSequence < expectedCount && session.items[nextSequence]) nextSequence++
 
         if (nextSequence < expectedCount) {
           try {
             await resolvedBridge.requestItem({ sequence: nextSequence })
+            if (transfer !== session) return
             setState((state) => ({
               ...state,
               missionTransfer: {
@@ -993,6 +1050,7 @@ export function createMissionRuntime({
               missionSyncLabel: `Mission download streaming item ${nextSequence}/${expectedCount}`,
             }))
           } catch (error) {
+            if (transfer !== session) return
             transfer = null
             failMissionAction(
               `Mission download request failed: ${describeInvokeError(error)}`,
@@ -1012,7 +1070,9 @@ export function createMissionRuntime({
 
         try {
           await resolvedBridge.sendAck({ result: 0 })
+          if (transfer !== session) return
         } catch (error) {
+          if (transfer !== session) return
           transfer = null
           failMissionAction(
             `Mission download acknowledgement failed: ${describeInvokeError(error)}`,
@@ -1020,6 +1080,7 @@ export function createMissionRuntime({
           return
         }
 
+        clearTransferTimers()
         transfer = null
         const missionDiff = buildMissionDiffSummary(downloadBaseline, downloadedWaypoints)
 

@@ -56,5 +56,5 @@ pub fn run() {
             mission_ack_send
         ])
         .run(tauri::generate_context!())
-        .expect("failed to run FMT Ground Station tauri shell");
+        .expect("failed to run Mars Ground Station tauri shell");
 }

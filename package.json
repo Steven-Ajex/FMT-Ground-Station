@@ -1,14 +1,14 @@
 {
-  "name": "fmt-ground-station",
+  "name": "mars-ground-station",
   "private": true,
   "version": "0.0.0",
   "license": "Apache-2.0",
   "author": "Steven Ajex",
-  "description": "Tauri 2 + React 18 desktop ground station for FMT-Firmware (MAVLink over UDP/TCP/Serial)",
-  "homepage": "https://github.com/Steven-Ajex/FMT-Ground-Station",
+  "description": "Mars Ground Station: Tauri 2 + React 19 desktop ground station for MAVLink vehicles, with FMT-Firmware support",
+  "homepage": "https://github.com/Steven-Ajex/Mars-Ground-Station",
   "repository": {
     "type": "git",
-    "url": "https://github.com/Steven-Ajex/FMT-Ground-Station.git"
+    "url": "https://github.com/Steven-Ajex/Mars-Ground-Station.git"
   },
   "type": "module",
   "scripts": {

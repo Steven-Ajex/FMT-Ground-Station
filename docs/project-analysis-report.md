@@ -1,4 +1,4 @@
-# FMT Ground Station 工程分析报告
+# Mars Ground Station 工程分析报告
 
 生成时间：2026-04-24
 项目路径：`/Users/stevenajex/FMT/FMT-Ground-Station`
@@ -16,7 +16,7 @@
 
 ### 1.1 产品定位
 
-`FMT Ground Station` 是面向 `FMT-Firmware` 飞控的**工程调试型桌面地面站**，对标 QGroundControl 3.5.6 的操作模型，但聚焦 FMT 专有的 VTOL 与运行时可视化场景。主要使用者为飞控开发、控制/估计算法工程师、集成测试与外场试飞工程师。
+`Mars Ground Station` 是面向 `FMT-Firmware` 飞控的**工程调试型桌面地面站**，对标 QGroundControl 3.5.6 的操作模型，但聚焦 FMT 专有的 VTOL 与运行时可视化场景。主要使用者为飞控开发、控制/估计算法工程师、集成测试与外场试飞工程师。
 
 ### 1.2 技术栈
 
@@ -281,7 +281,7 @@ GCS 身份：`system_id=255, component_id=190`。CRC：X.25（含 crc_extra）�
 ## 7. 构建、打包与分发
 
 - `npm run build` 当前绿灯，主 chunk 1,395 kB（`chunkSizeWarningLimit` 提升至 1500 kB）。`MissionGeoMap` lazy 化曾于 2026-04-18 完成并在当天被回退——Suspense 边界在打包的 Tauri WebKit WebView 内首次渲染失败。
-- `cargo tauri build` 产出 `FMT Ground Station.app` + `FMT Ground Station_0.0.0_aarch64.dmg`（arm64 macOS）。安装路径 `/Applications/FMT Ground Station.app` 已本地验证。
+- `cargo tauri build` 产出 `Mars Ground Station.app` + `Mars Ground Station_0.0.0_aarch64.dmg`（arm64 macOS）。安装路径 `/Applications/Mars Ground Station.app` 已本地验证。
 - **尚未完成**：crash log 持久化、`sessionPreferences` schema 版本化、团队成员分发文档、live-target 硬件验证记录。
 
 ---

@@ -1,5 +1,10 @@
 import type { GroundStationState } from '../types/ground-station'
-import { hasExtendedSysState, hasHeartbeat, hasVfrHud } from './capabilities'
+import {
+  hasExtendedSysState,
+  hasHeartbeat,
+  hasVfrHud,
+  hasVtolCapability,
+} from './capabilities'
 
 const VTOL_ACK_VETO_MS = 5_000
 
@@ -32,9 +37,9 @@ export function classifyVtolTransitionConfidence(
   const lastAck = state.vtol.lastAckAttempt
   const hasRecentNonAcceptedAck = Boolean(
     lastAck.at != null &&
-      lastAck.result != null &&
-      lastAck.result !== 'accepted' &&
-      now - lastAck.at < VTOL_ACK_VETO_MS,
+    lastAck.result != null &&
+    lastAck.result !== 'accepted' &&
+    now - lastAck.at < VTOL_ACK_VETO_MS,
   )
 
   if (hasRecentNonAcceptedAck) {
@@ -49,20 +54,25 @@ export function classifyVtolTransitionConfidence(
     return {
       level: 'confirmed',
       label: 'Verified on this firmware',
-      detail: 'Firmware previously accepted MAV_CMD_DO_VTOL_TRANSITION in this session.',
+      detail:
+        'Firmware previously accepted MAV_CMD_DO_VTOL_TRANSITION in this session.',
     }
   }
 
   return {
     level: 'unverified',
     label: 'Unverified on this firmware',
-    detail: 'No successful MAV_CMD_DO_VTOL_TRANSITION ack observed yet. The first attempt will validate firmware support.',
+    detail:
+      'No successful MAV_CMD_DO_VTOL_TRANSITION ack observed yet. The first attempt will validate firmware support.',
   }
 }
 
-export function buildVtolTransitionGate(state: GroundStationState, now = Date.now()) {
+export function buildVtolTransitionGate(
+  state: GroundStationState,
+  now = Date.now(),
+) {
   const reasons: Record<string, string> = {}
-  const firmwareIsVtol = state.vtol.capability.mavTypeIsVtol || state.vtol.capability.extendedSysStateSeen
+  const firmwareIsVtol = hasVtolCapability(state)
 
   if (!firmwareIsVtol) {
     reasons.firmware = 'Firmware has not reported VTOL capability yet.'
@@ -87,8 +97,14 @@ export function buildVtolTransitionGate(state: GroundStationState, now = Date.no
     reasons.override = 'Operator override not armed.'
   }
 
-  const canArm = !reasons.firmware && !reasons.heartbeat && !reasons.vtolState && !reasons.ack
-  const baseIdle = state.vehicleActionFeedback.status !== 'pending' && state.vtol.transitionState === 'idle'
+  const canArm =
+    !reasons.firmware &&
+    !reasons.heartbeat &&
+    !reasons.vtolState &&
+    !reasons.ack
+  const baseIdle =
+    state.vehicleActionFeedback.status !== 'pending' &&
+    state.vtol.transitionState === 'idle'
 
   return {
     canArm,
@@ -109,7 +125,29 @@ export function buildVtolTransitionGate(state: GroundStationState, now = Date.no
   }
 }
 
-export function buildVtolTruthModel(state: GroundStationState, now = Date.now()) {
+/** Preserve the actual request direction after unrelated command feedback replaces it. */
+export function getVtolRequestedMode(state: GroundStationState): string | null {
+  if (state.vtol.lastRequestedMode) return state.vtol.lastRequestedMode
+  const feedback = state.vehicleActionFeedback
+  if (
+    (feedback.actionId === 'vtol-transition' ||
+      feedback.actionId === 'vtol-retransition') &&
+    feedback.expectedVtolState
+  ) {
+    return feedback.expectedVtolState
+  }
+  const action = state.vtol.lastAckAttempt.actionId
+  return action === 'vtol-transition'
+    ? 'Fixwing'
+    : action === 'vtol-retransition'
+      ? 'Multicopter'
+      : null
+}
+
+export function buildVtolTruthModel(
+  state: GroundStationState,
+  now = Date.now(),
+) {
   const hasLiveMode = hasExtendedSysState(state, now)
   const hasLivePerformance = hasVfrHud(state, now)
   const gate = buildVtolTransitionGate(state, now)
@@ -117,7 +155,9 @@ export function buildVtolTruthModel(state: GroundStationState, now = Date.now())
   const coordinationMetrics: TruthMetric[] = [
     {
       label: 'Current Mode',
-      value: hasLiveMode ? state.vtol.currentMode : 'Awaiting EXTENDED_SYS_STATE',
+      value: hasLiveMode
+        ? state.vtol.currentMode
+        : 'Awaiting EXTENDED_SYS_STATE',
       source: 'live',
       stale: !hasLiveMode,
       detail: hasLiveMode
@@ -126,13 +166,16 @@ export function buildVtolTruthModel(state: GroundStationState, now = Date.now())
     },
     {
       label: 'Target Mode',
-      value: state.vtol.expectedMode,
+      value: getVtolRequestedMode(state) ?? 'No transition requested',
       source: 'derived',
-      detail: 'Ground-station expectation derived from operator command flow, not confirmed firmware target telemetry.',
+      detail:
+        'Ground-station expectation derived from operator command flow, not confirmed firmware target telemetry.',
     },
     {
       label: 'Airspeed',
-      value: hasLivePerformance ? `${state.vtol.airspeed.toFixed(1)} m/s` : 'Awaiting VFR_HUD',
+      value: hasLivePerformance
+        ? `${state.vtol.airspeed.toFixed(1)} m/s`
+        : 'Awaiting VFR_HUD',
       source: 'live',
       stale: !hasLivePerformance,
       detail: hasLivePerformance
@@ -140,13 +183,15 @@ export function buildVtolTruthModel(state: GroundStationState, now = Date.now())
         : 'Airspeed becomes trustworthy when fresh VFR_HUD telemetry is present.',
     },
     {
-      label: 'Pusher',
-      value: hasLivePerformance ? state.vtol.pusherThrottle.toFixed(2) : 'Awaiting VFR_HUD',
+      label: 'Throttle',
+      value: hasLivePerformance
+        ? `${state.vtol.pusherThrottle.toFixed(0)} %`
+        : 'Awaiting VFR_HUD',
       source: 'live',
       stale: !hasLivePerformance,
       detail: hasLivePerformance
-        ? 'Live pusher throttle proxy derived from VFR_HUD throttle.'
-        : 'Pusher value is only trustworthy when VFR_HUD telemetry is fresh.',
+        ? 'VFR_HUD throttle percentage. This is not a dedicated pusher motor measurement.'
+        : 'Throttle is only trustworthy when VFR_HUD telemetry is fresh.',
     },
     {
       label: 'Transition Gate',
@@ -167,12 +212,13 @@ export function buildVtolTruthModel(state: GroundStationState, now = Date.now())
       label: 'Transition Progress',
       value: 'Unsupported',
       source: 'unsupported',
-      detail: 'No authoritative MAVLink/backend transition progress signal is wired, so percent progress is intentionally not shown as truth.',
+      detail:
+        'No authoritative MAVLink/backend transition progress signal is wired, so percent progress is intentionally not shown as truth.',
     },
   ]
 
   return {
-    title: `${hasLiveMode ? state.vtol.currentMode : 'VTOL mode pending'} / target ${state.vtol.expectedMode}`,
+    title: `${hasLiveMode ? state.vtol.currentMode : 'VTOL mode pending'} / requested ${getVtolRequestedMode(state) ?? 'none'}`,
     coordinationMetrics,
     tuningNotes: [
       {
@@ -181,7 +227,7 @@ export function buildVtolTruthModel(state: GroundStationState, now = Date.now())
       },
       {
         title: 'What would make this live',
-        body: 'Promote this section only after parameter sync or curated firmware-backed VTOL parameter fetch is wired into the page.',
+        body: 'Promote this section only after parameter sync or curated firmware-backed VTOL parameter fetch is available in the parameter manager.',
       },
     ],
     checklistNotes: [
@@ -191,7 +237,7 @@ export function buildVtolTruthModel(state: GroundStationState, now = Date.now())
       },
       {
         title: 'Operational guidance',
-        body: 'Use current mode, airspeed, pusher telemetry, ACK feedback, and the derived transition gate as the trustworthy surface for now.',
+        body: 'Use current mode, airspeed, reported throttle, ACK feedback, and the derived transition gate as the trustworthy surface for now.',
       },
     ],
     coordinationNotes: [

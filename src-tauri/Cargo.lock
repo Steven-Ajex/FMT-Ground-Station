@@ -756,17 +756,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fmt-ground-station"
-version = "0.0.0"
-dependencies = [
- "serde",
- "serde_json",
- "serialport",
- "tauri",
- "tauri-build",
-]
-
-[[package]]
 name = "fnv"
 version = "1.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1828,6 +1817,17 @@ dependencies = [
  "log",
  "tendril 0.5.0",
  "web_atoms",
+]
+
+[[package]]
+name = "mars-ground-station"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "serialport",
+ "tauri",
+ "tauri-build",
 ]
 
 [[package]]

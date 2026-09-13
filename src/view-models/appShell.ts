@@ -67,7 +67,7 @@ export function buildPrimaryStats(state: GroundStationState) {
 }
 
 export function buildQuickActions(state: GroundStationState) {
-  const vehicleReady = state.link.vehicleDiscoveryState === 'discovered'
+  const vehicleReady = state.link.sessionState === 'connected' && state.link.vehicleDiscoveryState === 'discovered'
   const pendingActionId = state.vehicleActionFeedback.status === 'pending'
     ? state.vehicleActionFeedback.actionId
     : null
@@ -178,15 +178,6 @@ export function buildSidebarHealth(
           { label: 'Session', value: state.console.sessionStage },
           { label: 'Ack state', value: state.console.ackState },
           { label: 'Topics', value: String(state.console.topicMonitor.length) },
-        ],
-      }
-    case 'VTOL':
-      return {
-        label: 'VTOL Health',
-        metrics: [
-          { label: 'Mode', value: state.vtol.currentMode },
-          { label: 'Target', value: state.vtol.expectedMode },
-          { label: 'Progress', value: `${state.vtol.transitionProgressPercent}%` },
         ],
       }
     case 'Diagnostics':

@@ -1,5 +1,6 @@
 import type { GroundStationState, SettingEntry, SettingsSnapshot } from '../types/ground-station'
 
+// Stable across the Mars Ground Station rename so existing settings remain available.
 const STORAGE_KEY = 'fmt-ground-station.session-preferences'
 
 interface SessionPreferences {

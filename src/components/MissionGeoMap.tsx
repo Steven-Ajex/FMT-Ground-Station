@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type SetStateAction } from 'react'
 import type { Feature, FeatureCollection, GeoJsonProperties, Geometry, LineString, Point } from 'geojson'
 import maplibregl, { NavigationControl, type LngLatBoundsLike, type Map } from 'maplibre-gl'
 import 'maplibre-gl/dist/maplibre-gl.css'
 
+import { getMapBounds } from '../view-models/mapViewport'
+import type { PlannedWaypoint } from '../view-models/missionPlanning'
 import type { GroundStationState } from '../types/ground-station'
 import {
   resolveMissionMapInsertAfterWaypoint,
@@ -37,6 +39,11 @@ function ensureVehicleAircraftImage(map: Map) {
 
 interface MissionGeoMapProps {
   state: GroundStationState
+  planningMode?: PlanningMode
+  onPlanningModeChange?: (mode: PlanningMode) => void
+  patternPreview?: PlannedWaypoint[]
+  onPatternCenterPick?: (lat: number, lon: number) => void
+  fitRequest?: number
   selectedWaypointId: string
   selectedWaypointIds?: string[]
   focusWaypointRequest?: {
@@ -56,15 +63,19 @@ interface MissionGeoMapProps {
   onMoveWaypointSelectionTo?: (waypointIds: string[], lat: number, lon: number) => void
   className?: string
   compact?: boolean
+  vehiclePositionAvailable?: boolean
   defaultFollowVehicle?: boolean
   showStatusBar?: boolean
+  showMissionOverlay?: boolean
+  showToolsPanel?: boolean
   showControls?: boolean
   showSourceBadge?: boolean
   showNavigationControl?: boolean
 }
 
-type PlanningMode =
+export type PlanningMode =
   | 'browse'
+  | 'place-pattern'
   | 'add-after'
   | 'insert-on-route'
   | 'move-selected'
@@ -97,6 +108,7 @@ interface HoverWaypointActionsState {
   top: number
 }
 
+const SOURCE_PATTERN = 'mission-pattern-preview'
 const SOURCE_ROUTE = 'mission-route'
 const SOURCE_TRAIL = 'mission-trail'
 const SOURCE_GUIDANCE = 'mission-guidance'
@@ -251,29 +263,6 @@ function findNearestMissionSegment(
   return bestMatch
 }
 
-function getMapBounds(state: GroundStationState): LngLatBoundsLike | null {
-  const coordinates: Array<[number, number]> = [
-    [state.gps.lon, state.gps.lat],
-    ...state.gps.track.map((point) => [point.lon, point.lat] as [number, number]),
-    ...state.mission.waypoints.map((waypoint) => [waypoint.lon, waypoint.lat] as [number, number]),
-  ]
-
-  if (state.gps.homeValid && state.gps.homeLon != null && state.gps.homeLat != null) {
-    coordinates.push([state.gps.homeLon, state.gps.homeLat])
-  }
-
-  if (coordinates.length === 0) {
-    return null
-  }
-
-  const lons = coordinates.map(([lon]) => lon)
-  const lats = coordinates.map(([, lat]) => lat)
-
-  return [
-    [Math.min(...lons), Math.min(...lats)],
-    [Math.max(...lons), Math.max(...lats)],
-  ]
-}
 
 function getWaypointSelectionBounds(
   waypoints: GroundStationState['mission']['waypoints'],
@@ -446,9 +435,10 @@ function ensureSource(map: Map, id: string, data: FeatureCollection<Geometry, Ge
   })
 }
 
-function fitMissionBounds(map: Map, state: GroundStationState) {
-  const bounds = getMapBounds(state)
+function fitMissionBounds(map: Map, state: GroundStationState, vehiclePositionAvailable = true, preview: PlannedWaypoint[] = []) {
+  const bounds = getMapBounds(state, vehiclePositionAvailable, preview)
   if (!bounds) {
+    if (!vehiclePositionAvailable) return
     map.easeTo({
       center: [state.gps.lon, state.gps.lat],
       zoom: 15,
@@ -465,6 +455,12 @@ function fitMissionBounds(map: Map, state: GroundStationState) {
 }
 
 function ensureLayers(map: Map) {
+  if (!map.getLayer('mission-pattern-line')) {
+    map.addLayer({ id: 'mission-pattern-line', type: 'line', source: SOURCE_PATTERN,
+      filter: ['==', '$type', 'LineString'], paint: { 'line-color': '#f5b54a', 'line-width': 3, 'line-dasharray': [2, 2] } })
+    map.addLayer({ id: 'mission-pattern-points', type: 'circle', source: SOURCE_PATTERN,
+      filter: ['==', '$type', 'Point'], paint: { 'circle-radius': 4, 'circle-color': '#f5b54a', 'circle-stroke-width': 1.5, 'circle-stroke-color': '#25313c' } })
+  }
   if (!map.getLayer('mission-route-line')) {
     map.addLayer({
       id: 'mission-route-line',
@@ -682,6 +678,11 @@ function ensureLayers(map: Map) {
 
 export function MissionGeoMap({
   state,
+  planningMode: controlledPlanningMode,
+  onPlanningModeChange,
+  patternPreview = [],
+  onPatternCenterPick,
+  fitRequest = 0,
   selectedWaypointId,
   selectedWaypointIds = [],
   focusWaypointRequest = null,
@@ -699,14 +700,18 @@ export function MissionGeoMap({
   className = '',
   compact = false,
   defaultFollowVehicle = false,
+  vehiclePositionAvailable = true,
   showStatusBar = true,
+  showMissionOverlay = true,
   showControls = true,
+  showToolsPanel = false,
   showSourceBadge = true,
   showNavigationControl = true,
 }: MissionGeoMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const mapRef = useRef<Map | null>(null)
   const didFitBoundsRef = useRef(false)
+  const didFollowPositionRef = useRef(vehiclePositionAvailable)
   const clickHandlerBoundRef = useRef(false)
   const programmaticMoveRef = useRef(false)
   const draggingWaypointRef = useRef(false)
@@ -714,6 +719,11 @@ export function MissionGeoMap({
   const suppressMapClickRef = useRef(false)
   const hasStyleFallbackRef = useRef(false)
   const stateRef = useRef(state)
+  const modeChangeRef = useRef(onPlanningModeChange)
+  const patternCenterPickRef = useRef(onPatternCenterPick)
+  const patternPreviewRef = useRef(patternPreview)
+  const vehiclePositionAvailableRef = useRef(vehiclePositionAvailable)
+  const showMissionOverlayRef = useRef(showMissionOverlay)
   const selectedWaypointIdsRef = useRef(selectedWaypointIds)
   const planningEnabledRef = useRef(planningEnabled)
   const planningModeRef = useRef<PlanningMode>('browse')
@@ -732,7 +742,14 @@ export function MissionGeoMap({
   const [showHeading, setShowHeading] = useState(true)
   const [showTools, setShowTools] = useState(false)
   const [zoomLevel, setZoomLevel] = useState(15)
-  const [planningMode, setPlanningMode] = useState<PlanningMode>('browse')
+  const [internalPlanningMode, setInternalPlanningMode] = useState<PlanningMode>('browse')
+  const planningMode = controlledPlanningMode ?? internalPlanningMode
+  const setPlanningMode = (next: SetStateAction<PlanningMode>) => {
+    const mode = typeof next === 'function' ? next(planningModeRef.current) : next
+    planningModeRef.current = mode
+    if (modeChangeRef.current) modeChangeRef.current(mode)
+    else setInternalPlanningMode(mode)
+  }
   const [dragPreview, setDragPreview] = useState<DragPreview | null>(null)
   const [segmentPreview, setSegmentPreview] = useState<SegmentTarget | null>(null)
   const [selectionBox, setSelectionBox] = useState<SelectionBox | null>(null)
@@ -765,19 +782,22 @@ export function MissionGeoMap({
   )
   const visibleCollections = useMemo(
     () => ({
-      route: showRoute ? geoCollections.route : createEmptyCollection(),
-      trail: showTrail ? geoCollections.trail : createEmptyCollection(),
-      guidance: showGuidance ? geoCollections.guidance : createEmptyCollection(),
-      heading: showHeading ? geoCollections.heading : createEmptyCollection(),
-      waypoints: geoCollections.waypoints,
-      vehicle: geoCollections.vehicle,
-      vehicleNose: geoCollections.vehicleNose,
-      home: geoCollections.home,
+      route: showRoute && showMissionOverlay ? geoCollections.route : createEmptyCollection(),
+      trail: showTrail && vehiclePositionAvailable ? geoCollections.trail : createEmptyCollection(),
+      guidance: showMissionOverlay && showGuidance && vehiclePositionAvailable ? geoCollections.guidance : createEmptyCollection(),
+      heading: showHeading && vehiclePositionAvailable ? geoCollections.heading : createEmptyCollection(),
+      waypoints: showMissionOverlay ? geoCollections.waypoints : createEmptyCollection(),
+      vehicle: vehiclePositionAvailable ? geoCollections.vehicle : createEmptyCollection(),
+      vehicleNose: vehiclePositionAvailable ? geoCollections.vehicleNose : createEmptyCollection(),
+      home: vehiclePositionAvailable ? geoCollections.home : createEmptyCollection(),
       segmentPreview:
         planningMode === 'insert-on-route' ? geoCollections.segmentPreview : createEmptyCollection(),
     }),
-    [geoCollections, planningMode, showGuidance, showHeading, showRoute, showTrail],
+    [geoCollections, planningMode, showGuidance, showHeading, showRoute, showTrail, vehiclePositionAvailable, showMissionOverlay],
   )
+
+  const visibleCollectionsRef = useRef(visibleCollections)
+  useEffect(() => { visibleCollectionsRef.current = visibleCollections }, [visibleCollections])
 
   const runProgrammaticMove = (callback: (map: Map) => void) => {
     const map = mapRef.current
@@ -793,8 +813,22 @@ export function MissionGeoMap({
   }
 
   useEffect(() => {
+    modeChangeRef.current = onPlanningModeChange
+    patternCenterPickRef.current = onPatternCenterPick
+    patternPreviewRef.current = patternPreview
+  }, [onPlanningModeChange, onPatternCenterPick, patternPreview])
+
+  useEffect(() => {
+    if (fitRequest && mapRef.current) {
+      fitMissionBounds(mapRef.current, stateRef.current, vehiclePositionAvailableRef.current, patternPreviewRef.current)
+    }
+  }, [fitRequest])
+
+  useEffect(() => {
     stateRef.current = state
-  }, [state])
+    vehiclePositionAvailableRef.current = vehiclePositionAvailable
+    showMissionOverlayRef.current = showMissionOverlay
+  }, [state, vehiclePositionAvailable, showMissionOverlay])
 
   useEffect(() => {
     selectedWaypointIdsRef.current = selectedWaypointIds
@@ -916,8 +950,12 @@ export function MissionGeoMap({
         map = new maplibregl.Map({
           container,
           style: mapStyle as never,
-          center: [state.gps.lon, state.gps.lat],
-          zoom: 15,
+          center: vehiclePositionAvailableRef.current
+            ? [stateRef.current.gps.lon, stateRef.current.gps.lat]
+            : showMissionOverlayRef.current && stateRef.current.mission.waypoints[0]
+              ? [stateRef.current.mission.waypoints[0].lon, stateRef.current.mission.waypoints[0].lat]
+              : [0, 0],
+          zoom: vehiclePositionAvailableRef.current || (showMissionOverlayRef.current && stateRef.current.mission.waypoints.length) ? 15 : 2,
           attributionControl: false,
         })
       } catch (error) {
@@ -946,19 +984,21 @@ export function MissionGeoMap({
       map.doubleClickZoom.disable()
 
     map.on('load', () => {
-      ensureSource(map, SOURCE_ROUTE, createEmptyCollection())
-      ensureSource(map, SOURCE_TRAIL, createEmptyCollection())
-      ensureSource(map, SOURCE_GUIDANCE, createEmptyCollection())
-      ensureSource(map, SOURCE_HEADING, createEmptyCollection())
-      ensureSource(map, SOURCE_WAYPOINTS, createEmptyCollection())
-      ensureSource(map, SOURCE_VEHICLE, createEmptyCollection())
-      ensureSource(map, SOURCE_VEHICLE_NOSE, createEmptyCollection())
-      ensureSource(map, SOURCE_HOME, createEmptyCollection())
-      ensureSource(map, SOURCE_SEGMENT_PREVIEW, createEmptyCollection())
+      ensureSource(map, SOURCE_PATTERN, createEmptyCollection())
+      ensureSource(map, SOURCE_ROUTE, visibleCollectionsRef.current.route)
+      ensureSource(map, SOURCE_TRAIL, visibleCollectionsRef.current.trail)
+      ensureSource(map, SOURCE_GUIDANCE, visibleCollectionsRef.current.guidance)
+      ensureSource(map, SOURCE_HEADING, visibleCollectionsRef.current.heading)
+      ensureSource(map, SOURCE_WAYPOINTS, visibleCollectionsRef.current.waypoints)
+      ensureSource(map, SOURCE_VEHICLE, visibleCollectionsRef.current.vehicle)
+      ensureSource(map, SOURCE_VEHICLE_NOSE, visibleCollectionsRef.current.vehicleNose)
+      ensureSource(map, SOURCE_HOME, visibleCollectionsRef.current.home)
+      ensureSource(map, SOURCE_SEGMENT_PREVIEW, visibleCollectionsRef.current.segmentPreview)
       ensureLayers(map)
 
       if (!clickHandlerBoundRef.current) {
         map.on('click', 'mission-waypoints-circle', (event) => {
+          if (planningModeRef.current === 'place-pattern' || event.originalEvent.detail > 1) return
           if (!selectableWaypoints || !onSelectWaypoint) {
             return
           }
@@ -1168,10 +1208,11 @@ export function MissionGeoMap({
               ),
             )
 
-            onSetWaypointSelectionRef.current?.(selectedIds)
             if (selectedIds[0] && onSelectWaypointRef.current) {
               onSelectWaypointRef.current(selectedIds[0])
             }
+            // Finish on the bulk-selection surface after updating the primary point.
+            onSetWaypointSelectionRef.current?.(selectedIds)
 
             setSelectionBox(null)
             window.setTimeout(() => {
@@ -1193,6 +1234,8 @@ export function MissionGeoMap({
       })
 
       map.on('dblclick', (event) => {
+        // Explicit-toolbar planners only insert through Add point; a double-click can finish pattern placement.
+        if (modeChangeRef.current || planningModeRef.current !== 'browse') return
         if (!planningEnabledRef.current || !onAddWaypointAtRef.current || suppressMapClickRef.current) {
           return
         }
@@ -1205,20 +1248,12 @@ export function MissionGeoMap({
           return
         }
 
-        const anchorWaypointId =
-          planningModeRef.current === 'add-after'
-            ? selectedWaypointIdRef.current
-            : resolveMissionMapInsertAfterWaypoint(stateRef.current, event.lngLat.lat, event.lngLat.lng)
+        const anchorWaypointId = resolveMissionMapInsertAfterWaypoint(stateRef.current, event.lngLat.lat, event.lngLat.lng)
 
-        if (!anchorWaypointId) {
-          return
-        }
+        if (!anchorWaypointId && stateRef.current.mission.waypoints.length > 0) return
 
-        onAddWaypointAtRef.current(anchorWaypointId, event.lngLat.lat, event.lngLat.lng)
+        onAddWaypointAtRef.current(anchorWaypointId ?? '', event.lngLat.lat, event.lngLat.lng)
 
-        if (planningModeRef.current !== 'browse') {
-          setPlanningMode('browse')
-        }
       })
 
       map.on('click', (event) => {
@@ -1230,13 +1265,14 @@ export function MissionGeoMap({
           return
         }
 
+        if (planningModeRef.current === 'place-pattern') {
+          patternCenterPickRef.current?.(event.lngLat.lat, event.lngLat.lng)
+          return
+        }
         const clickedWaypoint = map.queryRenderedFeatures(event.point, {
           layers: ['mission-waypoints-circle'],
         })
-
-        if (clickedWaypoint.length > 0) {
-          return
-        }
+        if (clickedWaypoint.length > 0 || event.originalEvent.detail > 1) return
 
         if (planningModeRef.current === 'add-after' && onAddWaypointAtRef.current) {
           onAddWaypointAtRef.current(selectedWaypointIdRef.current, event.lngLat.lat, event.lngLat.lng)
@@ -1294,7 +1330,7 @@ export function MissionGeoMap({
         setZoomLevel(Number(map.getZoom().toFixed(1)))
       })
 
-      const bounds = getMapBounds(state)
+      const bounds = getMapBounds(stateRef.current, vehiclePositionAvailableRef.current, [], showMissionOverlayRef.current)
       if (bounds && !didFitBoundsRef.current) {
         programmaticMoveRef.current = true
         map.fitBounds(bounds, {
@@ -1362,6 +1398,13 @@ export function MissionGeoMap({
           ? 'crosshair'
           : ''
 
+    const previewCoordinates = patternPreview.map(point => [point.lon, point.lat] as [number, number])
+    ensureSource(map, SOURCE_PATTERN, {
+      type: 'FeatureCollection',
+      features: previewCoordinates.length > 1
+        ? [createLineFeature(previewCoordinates), ...previewCoordinates.map((point, index) => createPointFeature(`preview-${index}`, point, {}))]
+        : [],
+    })
     ensureSource(map, SOURCE_ROUTE, visibleCollections.route)
     ensureSource(map, SOURCE_TRAIL, visibleCollections.trail)
     ensureSource(map, SOURCE_GUIDANCE, visibleCollections.guidance)
@@ -1372,20 +1415,22 @@ export function MissionGeoMap({
     ensureSource(map, SOURCE_HOME, visibleCollections.home)
     ensureSource(map, SOURCE_SEGMENT_PREVIEW, visibleCollections.segmentPreview)
     ensureLayers(map)
-  }, [planningEnabled, planningMode, visibleCollections])
+  }, [planningEnabled, planningMode, visibleCollections, patternPreview])
 
   useEffect(() => {
-    if (!followVehicle) {
+    if (!followVehicle || !vehiclePositionAvailable) {
       return
     }
 
     runProgrammaticMove((map) => {
       map.easeTo({
         center: [state.gps.lon, state.gps.lat],
+        ...(!didFollowPositionRef.current ? { zoom: Math.max(map.getZoom(), 15) } : {}),
         duration: 550,
       })
+      didFollowPositionRef.current = true
     })
-  }, [followVehicle, state.gps.lat, state.gps.lon])
+  }, [followVehicle, state.gps.lat, state.gps.lon, vehiclePositionAvailable])
 
   const mapModeLabel =
     mapSourceSummary.sourceMode === 'Offline Tiles'
@@ -1418,7 +1463,7 @@ export function MissionGeoMap({
         },
         {
           label: 'Vehicle',
-          value: `${state.gps.lat.toFixed(5)}, ${state.gps.lon.toFixed(5)}`,
+          value: vehiclePositionAvailable ? `${state.gps.lat.toFixed(5)}, ${state.gps.lon.toFixed(5)}` : 'Unavailable',
         },
         {
           label: 'Zoom',
@@ -1440,7 +1485,7 @@ export function MissionGeoMap({
         },
         {
           label: 'Vehicle',
-          value: `${state.gps.lat.toFixed(5)}, ${state.gps.lon.toFixed(5)}`,
+          value: vehiclePositionAvailable ? `${state.gps.lat.toFixed(5)}, ${state.gps.lon.toFixed(5)}` : 'Unavailable',
         },
         {
           label: 'Zoom',
@@ -1509,6 +1554,8 @@ export function MissionGeoMap({
             <button
               type="button"
               className={`ghost-btn mission-geo-map-control ${followVehicle ? 'active' : ''}`}
+              disabled={!vehiclePositionAvailable}
+              title={vehiclePositionAvailable ? 'Follow aircraft position' : 'Waiting for current vehicle position'}
               onClick={() => setFollowVehicle((current) => !current)}
             >
               {followVehicle ? 'Follow' : 'Free Pan'}
@@ -1516,7 +1563,9 @@ export function MissionGeoMap({
             <button
               type="button"
               className="ghost-btn mission-geo-map-control"
-              onClick={() => runProgrammaticMove((map) => fitMissionBounds(map, state))}
+              disabled={!showMissionOverlay}
+              title={!showMissionOverlay ? 'Show the route to fit mission bounds' : 'Fit route and aircraft'}
+              onClick={() => runProgrammaticMove((map) => fitMissionBounds(map, state, vehiclePositionAvailable))}
             >
               Fit
             </button>
@@ -1533,7 +1582,7 @@ export function MissionGeoMap({
           </div>
         </div>
       ) : null}
-      {showControls && !compact && showTools ? (
+      {!compact && (showToolsPanel || (showControls && showTools)) ? (
         <div className="mission-geo-map-tools">
           {planningEnabled ? (
             <div className="mission-geo-map-tool-row">
@@ -1626,6 +1675,7 @@ export function MissionGeoMap({
           ) : null}
           <div className="mission-geo-map-tool-row">
             <span className="mission-geo-map-tool-label">Layers</span>
+            {showToolsPanel && <button type="button" className={`ghost-btn mission-geo-map-toggle ${followVehicle ? 'active' : ''}`} disabled={!vehiclePositionAvailable} onClick={() => setFollowVehicle(current => !current)} title="Follow current aircraft position">Follow</button>}
             <button
               type="button"
               className={`ghost-btn mission-geo-map-toggle ${showTrail ? 'active' : ''}`}

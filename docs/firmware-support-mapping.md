@@ -1,6 +1,6 @@
-# FMT Ground Station 对 FMT-Firmware 的支持映射
+# Mars Ground Station 对 FMT-Firmware 的支持映射
 
-本文按当前代码现状梳理 `FMT-Ground-Station` 与 `FMT-Firmware` 的功能对应关系，重点回答两个问题：
+本文按当前代码现状梳理 `Mars-Ground-Station` 与 `FMT-Firmware` 的功能对应关系，重点回答两个问题：
 
 1. 地面站现在已经对上了 FMT-Firmware 的哪些能力。
 2. 哪些页面只是“可展示 / 可扩展”，但和固件侧还没有形成完整闭环。
@@ -228,14 +228,14 @@ Diagnostics 页的数据模型覆盖了：
 
 地面站侧：
 
-- `FMT-Ground-Station/src/App.tsx`
-- `FMT-Ground-Station/src/stores/groundStationStore.ts`
-- `FMT-Ground-Station/src/services/missionRuntime.ts`
-- `FMT-Ground-Station/src/services/vehicleActionRuntime.ts`
-- `FMT-Ground-Station/src/bridges/tauriMissionBridge.ts`
-- `FMT-Ground-Station/src/bridges/tauriParameterBridge.ts`
-- `FMT-Ground-Station/src-tauri/src/commands.rs`
-- `FMT-Ground-Station/src-tauri/src/mavlink.rs`
+- `Mars-Ground-Station/src/App.tsx`
+- `Mars-Ground-Station/src/stores/groundStationStore.ts`
+- `Mars-Ground-Station/src/services/missionRuntime.ts`
+- `Mars-Ground-Station/src/services/vehicleActionRuntime.ts`
+- `Mars-Ground-Station/src/bridges/tauriMissionBridge.ts`
+- `Mars-Ground-Station/src/bridges/tauriParameterBridge.ts`
+- `Mars-Ground-Station/src-tauri/src/commands.rs`
+- `Mars-Ground-Station/src-tauri/src/mavlink.rs`
 
 固件侧：
 

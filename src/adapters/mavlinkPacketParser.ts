@@ -1,3 +1,5 @@
+import { MavlinkStreamDecoder } from '../protocol/mavlinkStream'
+
 export interface MavlinkPacketFrameInput {
   size: number
   payloadHex: string
@@ -5,6 +7,7 @@ export interface MavlinkPacketFrameInput {
 }
 
 export type ParsedMavlinkSemanticEvent =
+  | { type: 'autopilotVersion'; firmwareLabel: string; boardLabel: string; vendorId: number; productId: number; capabilitiesHex: string; flightCustomVersion: string }
   | {
       type: 'heartbeat'
       mode: string
@@ -189,9 +192,6 @@ export type ParsedMavlinkSemanticEvent =
       landedState: string
     }
 
-const MAVLINK_V1_MAGIC = 0xfe
-const MAVLINK_V1_HEADER_LENGTH = 6
-const MAVLINK_CHECKSUM_LENGTH = 2
 const MAVLINK_MSG_ID_HEARTBEAT = 0
 const MAVLINK_MSG_ID_SYS_STATUS = 1
 const MAVLINK_MSG_ID_SYSTEM_TIME = 2
@@ -223,7 +223,7 @@ const MAVLINK_MSG_ID_STATUSTEXT = 253
 const RAD_TO_DEG = 180 / Math.PI
 
 function hexToBytes(payloadHex: string) {
-  if (payloadHex.length % 2 !== 0) {
+  if (payloadHex.length % 2 !== 0 || !/^[0-9a-f]*$/i.test(payloadHex)) {
     return []
   }
 
@@ -434,14 +434,14 @@ function parseSerialControl(payload: number[]): ParsedMavlinkSemanticEvent[] {
 }
 
 function parseSysStatus(payload: number[]): ParsedMavlinkSemanticEvent[] {
-  if (payload.length < 19) {
+  if (payload.length < 31) {
     return []
   }
 
   const loadPercent = readUint16Le(payload, 12) / 10
   const voltage = readUint16Le(payload, 14) / 1000
   const currentRaw = readInt16Le(payload, 16)
-  const remainingRaw = payload[18] ?? -1
+  const remainingRaw = (payload[30]! << 24) >> 24
 
   return [
     {
@@ -449,7 +449,7 @@ function parseSysStatus(payload: number[]): ParsedMavlinkSemanticEvent[] {
       loadPercent,
       voltage,
       current: currentRaw < 0 ? 0 : currentRaw / 100,
-      remainingPercent: remainingRaw < 0 ? 0 : remainingRaw,
+      remainingPercent: remainingRaw,
     },
   ]
 }
@@ -722,7 +722,7 @@ function parseBatteryStatus(payload: number[]): ParsedMavlinkSemanticEvent[] {
   }
 
   const cellVoltages: number[] = []
-  for (let offset = 5; offset < 25; offset += 2) {
+  for (let offset = 10; offset < 30; offset += 2) {
     const cellVoltage = readUint16Le(payload, offset)
     if (cellVoltage !== 0xffff && cellVoltage > 0) {
       cellVoltages.push(cellVoltage)
@@ -730,15 +730,15 @@ function parseBatteryStatus(payload: number[]): ParsedMavlinkSemanticEvent[] {
   }
 
   const voltage = cellVoltages.reduce((sum, cellVoltage) => sum + cellVoltage, 0) / 1000
-  const currentRaw = readInt16Le(payload, 25)
-  const remainingRaw = payload[35] ?? 0
+  const currentRaw = readInt16Le(payload, 30)
+  const remainingRaw = (payload[35]! << 24) >> 24
 
   return [
     {
       type: 'batteryStatus',
       voltage,
       current: currentRaw < 0 ? 0 : currentRaw / 100,
-      remainingPercent: remainingRaw < 0 ? 0 : remainingRaw,
+      remainingPercent: remainingRaw,
       cellsLabel: `${cellVoltages.length}S telemetry`,
     },
   ]
@@ -867,11 +867,11 @@ function parseTimesync(payload: number[]): ParsedMavlinkSemanticEvent[] {
 }
 
 function parsePowerStatus(payload: number[]): ParsedMavlinkSemanticEvent[] {
-  if (payload.length < 8) {
+  if (payload.length < 6) {
     return []
   }
 
-  const flags = readUint32Le(payload, 4)
+  const flags = readUint16Le(payload, 4)
 
   return [
     {
@@ -944,10 +944,10 @@ function parseVfrHud(payload: number[]): ParsedMavlinkSemanticEvent[] {
       type: 'vfrHud',
       airspeed: readFloat32Le(payload, 0),
       groundSpeed: readFloat32Le(payload, 4),
-      headingDeg: readInt16Le(payload, 8),
-      throttlePercent: readUint16Le(payload, 10),
-      alt: readFloat32Le(payload, 12),
-      climb: readFloat32Le(payload, 16),
+      headingDeg: readInt16Le(payload, 16),
+      throttlePercent: readUint16Le(payload, 18),
+      alt: readFloat32Le(payload, 8),
+      climb: readFloat32Le(payload, 12),
     },
   ]
 }
@@ -981,43 +981,61 @@ function parseNavControllerOutput(payload: number[]): ParsedMavlinkSemanticEvent
       type: 'navControllerOutput',
       navRollDeg: readFloat32Le(payload, 0),
       navPitchDeg: readFloat32Le(payload, 4),
-      navBearingDeg: readInt16Le(payload, 8),
-      targetBearingDeg: readInt16Le(payload, 10),
-      waypointDistanceM: readUint16Le(payload, 12),
-      altitudeErrorM: readFloat32Le(payload, 14),
-      airspeedErrorMps: readFloat32Le(payload, 18),
-      crossTrackErrorM: readFloat32Le(payload, 22),
+      navBearingDeg: readInt16Le(payload, 20),
+      targetBearingDeg: readInt16Le(payload, 22),
+      waypointDistanceM: readUint16Le(payload, 24),
+      altitudeErrorM: readFloat32Le(payload, 8),
+      airspeedErrorMps: readFloat32Le(payload, 12),
+      crossTrackErrorM: readFloat32Le(payload, 16),
     },
   ]
 }
 
-export function parseMavlinkPacketFrame(
-  frame: MavlinkPacketFrameInput,
-): ParsedMavlinkSemanticEvent[] {
-  const bytes = hexToBytes(frame.payloadHex)
+export function parseMavlinkPacketFrame(frame: MavlinkPacketFrameInput): ParsedMavlinkSemanticEvent[] {
+  return new MavlinkStreamDecoder().push(hexToBytes(frame.payloadHex)).flatMap(({ messageId, payload }) => parsePayload(messageId, payload))
+}
 
-  if (bytes.length < MAVLINK_V1_HEADER_LENGTH + MAVLINK_CHECKSUM_LENGTH) {
-    return []
+export function createMavlinkPacketParser() {
+  const peers = new Map<string, { decoder: MavlinkStreamDecoder; seen: number }>()
+  let target: { peer: string; systemId: number; componentId: number } | undefined
+  return (packet: MavlinkPacketFrameInput) => {
+    if (target && target.peer !== packet.peer) return []
+    const now = Date.now()
+    for (const [peer, entry] of peers) if (now - entry.seen >= 5000) peers.delete(peer)
+    if (!peers.has(packet.peer)) {
+      if (peers.size >= 8) peers.delete(peers.keys().next().value!)
+      peers.set(packet.peer, { decoder: new MavlinkStreamDecoder(), seen: now })
+    }
+    const entry = peers.get(packet.peer)!
+    entry.seen = now
+    return entry.decoder.push(hexToBytes(packet.payloadHex)).flatMap(frame => {
+      const { messageId, payload, systemId, componentId } = frame
+      const heartbeat = messageId === 0 && payload[5] !== 8 && payload[4] !== 6 && systemId !== 0
+      if (messageId === 0 && !heartbeat) return []
+      if (!target && heartbeat) target = { peer: packet.peer, systemId, componentId }
+      if (!target || systemId !== target.systemId) return []
+      if ([0, 22, 44, 47, 51, 73, 77].includes(messageId) && componentId !== target.componentId) return []
+      const address: Record<number, number[]> = { 47: [0, 1, 3], 44: [2, 3, 4], 51: [2, 3, 4], 73: [32, 33, 37], 77: [8, 9] }
+      const offsets = address[messageId]
+      if (offsets && (![0, 255].includes(payload[offsets[0]] ?? 0)
+        || ![0, 190].includes(payload[offsets[1]] ?? 0)
+        || (offsets[2] !== undefined && (payload[offsets[2]] ?? 0) !== 0))) return []
+      return parsePayload(messageId, payload)
+    })
   }
+}
 
-  if (bytes[0] !== MAVLINK_V1_MAGIC) {
-    return []
+function parsePayload(messageId: number, payload: number[]): ParsedMavlinkSemanticEvent[] {
+  if (messageId === 148) {
+    const version = readUint32Le(payload, 16)
+    const vendorId = readUint16Le(payload, 32)
+    const productId = readUint16Le(payload, 34)
+    const hex = (value: number, width: number) => value.toString(16).toUpperCase().padStart(width, '0')
+    return [{ type: 'autopilotVersion', firmwareLabel: `FW ${version >>> 24}.${(version >>> 16) & 255}.${(version >>> 8) & 255}`,
+      boardLabel: `board 0x${hex(readUint32Le(payload, 28), 8)} / ${hex(vendorId, 4)}:${hex(productId, 4)}`,
+      vendorId, productId, capabilitiesHex: `0x${readUint64Le(payload, 0).toString(16).toUpperCase().padStart(16, '0')}`,
+      flightCustomVersion: String.fromCharCode(...payload.slice(36, 44)).replace(/\0.*$/, '') }]
   }
-
-  const payloadLength = bytes[1]!
-  const expectedLength =
-    MAVLINK_V1_HEADER_LENGTH + payloadLength + MAVLINK_CHECKSUM_LENGTH
-
-  if (bytes.length < expectedLength) {
-    return []
-  }
-
-  const messageId = bytes[5]!
-  const payload = bytes.slice(
-    MAVLINK_V1_HEADER_LENGTH,
-    MAVLINK_V1_HEADER_LENGTH + payloadLength,
-  )
-
   if (messageId === MAVLINK_MSG_ID_HEARTBEAT) {
     return parseHeartbeat(payload)
   }

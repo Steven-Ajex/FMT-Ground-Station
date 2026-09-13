@@ -404,9 +404,7 @@ export function buildBoardRuntimeMetadata(state: GroundStationState) {
   const shellBridge = getSettingEntryValue(state, 'Shell Bridge', 'not configured')
   const primaryLink = getSettingEntryValue(state, 'Primary Link', state.vehicle.linkLabel)
   const boardTarget = state.settings.activeProfile.includes('s1') ? 'sieon/s1' : 'custom target'
-  const airframeProfile = state.vehicle.vtolState.includes('Fixwing')
-    ? 'VTOL transition stack'
-    : 'VTOL multicopter stack'
+  const airframeProfile = state.vehicle.discovered ? state.vehicle.mavTypeLabel : 'Aircraft type not reported'
   const powerStatusAvailable = hasPowerStatus(state)
 
   return {

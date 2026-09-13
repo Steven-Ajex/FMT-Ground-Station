@@ -9,7 +9,10 @@ import {
 
 describe('vtol transition gate', () => {
   it('blocks transitions until VTOL capability is seen', () => {
-    const gate = buildVtolTransitionGate(groundStationStore.getSnapshot(), 10_000)
+    const gate = buildVtolTransitionGate(
+      groundStationStore.getSnapshot(),
+      10_000,
+    )
 
     expect(gate.canArm).toBe(false)
     expect(gate.reasons.firmware).toContain('VTOL capability')
@@ -91,8 +94,13 @@ describe('vtol transition gate', () => {
         ...base.vtol,
         currentMode: 'Fixwing' as const,
         expectedMode: 'Fixwing' as const,
+        lastAckAttempt: {
+          actionId: 'vtol-transition' as const,
+          result: 'accepted' as const,
+          at: 19_500,
+        },
         airspeed: 21.4,
-        pusherThrottle: 0.63,
+        pusherThrottle: 63,
         transitionGate: 'Ready for retransition',
         capability: {
           mavTypeIsVtol: true,
@@ -111,12 +119,39 @@ describe('vtol transition gate', () => {
 
     expect(model.coordinationMetrics).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ label: 'Current Mode', value: 'Fixwing', source: 'live', stale: false }),
-        expect.objectContaining({ label: 'Target Mode', value: 'Fixwing', source: 'derived' }),
-        expect.objectContaining({ label: 'Airspeed', value: '21.4 m/s', source: 'live', stale: false }),
-        expect.objectContaining({ label: 'Pusher', value: '0.63', source: 'live', stale: false }),
-        expect.objectContaining({ label: 'Transition Gate', value: 'Ready for retransition', source: 'derived' }),
-        expect.objectContaining({ label: 'Transition Progress', value: 'Unsupported', source: 'unsupported' }),
+        expect.objectContaining({
+          label: 'Current Mode',
+          value: 'Fixwing',
+          source: 'live',
+          stale: false,
+        }),
+        expect.objectContaining({
+          label: 'Target Mode',
+          value: 'Fixwing',
+          source: 'derived',
+        }),
+        expect.objectContaining({
+          label: 'Airspeed',
+          value: '21.4 m/s',
+          source: 'live',
+          stale: false,
+        }),
+        expect.objectContaining({
+          label: 'Throttle',
+          value: '63 %',
+          source: 'live',
+          stale: false,
+        }),
+        expect.objectContaining({
+          label: 'Transition Gate',
+          value: 'Ready for retransition',
+          source: 'derived',
+        }),
+        expect.objectContaining({
+          label: 'Transition Progress',
+          value: 'Unsupported',
+          source: 'unsupported',
+        }),
       ]),
     )
   })
@@ -127,9 +162,24 @@ describe('vtol transition gate', () => {
 
     expect(model.coordinationMetrics).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ label: 'Current Mode', value: 'Awaiting EXTENDED_SYS_STATE', source: 'live', stale: true }),
-        expect.objectContaining({ label: 'Airspeed', value: 'Awaiting VFR_HUD', source: 'live', stale: true }),
-        expect.objectContaining({ label: 'Pusher', value: 'Awaiting VFR_HUD', source: 'live', stale: true }),
+        expect.objectContaining({
+          label: 'Current Mode',
+          value: 'Awaiting EXTENDED_SYS_STATE',
+          source: 'live',
+          stale: true,
+        }),
+        expect.objectContaining({
+          label: 'Airspeed',
+          value: 'Awaiting VFR_HUD',
+          source: 'live',
+          stale: true,
+        }),
+        expect.objectContaining({
+          label: 'Throttle',
+          value: 'Awaiting VFR_HUD',
+          source: 'live',
+          stale: true,
+        }),
       ]),
     )
   })
@@ -137,7 +187,10 @@ describe('vtol transition gate', () => {
 
 describe('vtol transition confidence classifier', () => {
   it('reports unverified when no MAV_CMD_DO_VTOL_TRANSITION ack has been observed yet', () => {
-    const confidence = classifyVtolTransitionConfidence(groundStationStore.getSnapshot(), 10_000)
+    const confidence = classifyVtolTransitionConfidence(
+      groundStationStore.getSnapshot(),
+      10_000,
+    )
     expect(confidence.level).toBe('unverified')
     expect(confidence.label).toBe('Unverified on this firmware')
     expect(confidence.detail).toContain('first attempt')
@@ -223,8 +276,54 @@ describe('vtol transition confidence classifier', () => {
     const truth = buildVtolTruthModel(state, 10_000)
     expect(truth.coordinationMetrics).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ label: 'Firmware Support', value: 'Verified on this firmware', source: 'live' }),
+        expect.objectContaining({
+          label: 'Firmware Support',
+          value: 'Verified on this firmware',
+          source: 'live',
+        }),
       ]),
     )
   })
+})
+
+describe('generic aircraft capability', () => {
+  it('does not treat a non-VTOL EXTENDED_SYS_STATE packet as VTOL support', () => {
+    const state = structuredClone(groundStationStore.getSnapshot())
+    state.vtol.capability = { mavTypeIsVtol: false, extendedSysStateSeen: true }
+    state.vehicle.vtolState = 'Undefined'
+    state.vtol.operatorOverride.armed = true
+    state.messageFreshness = { heartbeat: 9_500, extendedSysState: 9_500 }
+    expect(buildVtolTransitionGate(state, 10_000).canArm).toBe(false)
+    expect(buildVtolTransitionGate(state, 10_000).canTransitionForward).toBe(
+      false,
+    )
+  })
+})
+
+it('reports an observed operator target instead of the seeded target and labels the VFR throttle source precisely', () => {
+  const state = structuredClone(groundStationStore.getSnapshot())
+  expect(buildVtolTruthModel(state, 10_000).coordinationMetrics).toContainEqual(
+    expect.objectContaining({
+      label: 'Target Mode',
+      value: 'No transition requested',
+    }),
+  )
+  state.vtol.lastAckAttempt = {
+    actionId: 'vtol-transition',
+    result: 'accepted',
+    at: 9_500,
+  }
+  state.vtol.pusherThrottle = 42
+  state.messageFreshness.vfrHud = 9_500
+  const truth = buildVtolTruthModel(state, 10_000)
+  expect(truth.coordinationMetrics).toContainEqual(
+    expect.objectContaining({ label: 'Target Mode', value: 'Fixwing' }),
+  )
+  expect(truth.coordinationMetrics).toContainEqual(
+    expect.objectContaining({
+      label: 'Throttle',
+      value: '42 %',
+      source: 'live',
+    }),
+  )
 })

@@ -77,7 +77,7 @@ pub enum MavlinkSemanticEvent {
         load_percent: f32,
         voltage: f32,
         current: f32,
-        remaining_percent: u8,
+        remaining_percent: i8,
     },
     SystemTime {
         boot_time_ms: u32,
@@ -147,7 +147,7 @@ pub enum MavlinkSemanticEvent {
     BatteryStatus {
         voltage: f32,
         current: f32,
-        remaining_percent: u8,
+        remaining_percent: i8,
         cells_label: String,
     },
     MissionCurrent {
@@ -268,13 +268,21 @@ impl MavlinkFrameBuffer {
             };
 
             if self.buffer.len() < frame_length {
+                let recovery = (1..self.buffer.len()).find(|&offset| {
+                    let candidate = &self.buffer[offset..];
+                    matches!(candidate[0], MAVLINK_V1_MAGIC | MAVLINK_V2_MAGIC)
+                        && self::frame_length(candidate).is_some_and(|len| candidate.len() >= len && decode_frame(&candidate[..len]).is_some())
+                });
+                if let Some(offset) = recovery { self.buffer.drain(..offset); continue; }
                 break;
             }
 
-            let frame_bytes: Vec<u8> = self.buffer.drain(0..frame_length).collect();
-
-            if let Some(frame) = decode_frame(&frame_bytes) {
+            if let Some(frame) = decode_frame(&self.buffer[..frame_length]) {
+                self.buffer.drain(..frame_length);
                 frames.push(frame);
+            } else {
+                // A corrupt length/CRC must not consume the next frame.
+                self.buffer.drain(..1);
             }
         }
 
@@ -349,43 +357,31 @@ fn frame_length(buffer: &[u8]) -> Option<usize> {
     }
 }
 
-fn decode_frame(frame_bytes: &[u8]) -> Option<MavlinkFrame> {
-    let magic = *frame_bytes.first()?;
-    let payload_length = *frame_bytes.get(1)? as usize;
+fn message_metadata(id: u32) -> Option<[usize; 3]> {
+    static METADATA: std::sync::OnceLock<std::collections::HashMap<u32, [usize; 3]>> = std::sync::OnceLock::new();
+    METADATA.get_or_init(|| serde_json::from_str(include_str!("../../src/protocol/mavlink-metadata.json")).expect("generated MAVLink metadata")).get(&id).copied()
+}
 
-    match magic {
-        MAVLINK_V1_MAGIC => {
-            let payload_start = MAVLINK_V1_HEADER_LENGTH;
-            let payload_end = payload_start + payload_length;
-            if frame_bytes.len() < payload_end + MAVLINK_CHECKSUM_LENGTH {
-                return None;
-            }
-
-            Some(MavlinkFrame {
-                system_id: *frame_bytes.get(3)?,
-                component_id: *frame_bytes.get(4)?,
-                message_id: *frame_bytes.get(5)? as u32,
-                payload: frame_bytes[payload_start..payload_end].to_vec(),
-            })
-        }
-        MAVLINK_V2_MAGIC => {
-            let payload_start = MAVLINK_V2_HEADER_LENGTH;
-            let payload_end = payload_start + payload_length;
-            if frame_bytes.len() < payload_end + MAVLINK_CHECKSUM_LENGTH {
-                return None;
-            }
-
-            Some(MavlinkFrame {
-                system_id: *frame_bytes.get(5)?,
-                component_id: *frame_bytes.get(6)?,
-                message_id: (*frame_bytes.get(7)? as u32)
-                    | ((*frame_bytes.get(8)? as u32) << 8)
-                    | ((*frame_bytes.get(9)? as u32) << 16),
-                payload: frame_bytes[payload_start..payload_end].to_vec(),
-            })
-        }
-        _ => None,
-    }
+fn decode_frame(bytes: &[u8]) -> Option<MavlinkFrame> {
+    let v2 = *bytes.first()? == MAVLINK_V2_MAGIC;
+    let header = if v2 { 10 } else { 6 };
+    if bytes.len() < header + 2 || (v2 && bytes[2] & !1 != 0) { return None; }
+    let id = if v2 { u32::from(bytes[7]) | (u32::from(bytes[8]) << 8) | (u32::from(bytes[9]) << 16) } else { u32::from(bytes[5]) };
+    let [extra, min_len, max_len] = message_metadata(id)?;
+    let len = usize::from(bytes[1]);
+    if len == 0 || (!v2 && len != min_len) { return None; }
+    let end = header + len;
+    let checksum = read_u16_le(bytes, end)?;
+    if crate::commands::mavlink_x25_checksum(&bytes[1..end], extra as u8) != checksum { return None; }
+    let mut payload = bytes[header..end].to_vec();
+    // MAVLink 2 omits trailing zero bytes, including mandatory fields.
+    payload.resize(max_len.max(len), 0);
+    Some(MavlinkFrame {
+        system_id: bytes[if v2 { 5 } else { 3 }],
+        component_id: bytes[if v2 { 6 } else { 4 }],
+        message_id: id,
+        payload,
+    })
 }
 
 fn read_u16_le(payload: &[u8], offset: usize) -> Option<u16> {
@@ -564,14 +560,14 @@ fn parse_serial_control(payload: &[u8]) -> Option<MavlinkSemanticEvent> {
 }
 
 fn parse_sys_status(payload: &[u8]) -> Option<MavlinkSemanticEvent> {
-    if payload.len() < 19 {
+    if payload.len() < 31 {
         return None;
     }
 
     let load_percent = f32::from(read_u16_le(payload, 12)?) / 10.0;
     let voltage = f32::from(read_u16_le(payload, 14)?) / 1000.0;
     let current_raw = read_i16_le(payload, 16)?;
-    let remaining_raw = payload[18];
+    let remaining_raw = payload[30] as i8;
 
     Some(MavlinkSemanticEvent::SysStatus {
         load_percent,
@@ -774,16 +770,16 @@ fn parse_battery_status(payload: &[u8]) -> Option<MavlinkSemanticEvent> {
     }
 
     let mut cell_voltages = Vec::new();
-    for offset in (5..25).step_by(2) {
+    for offset in (10..30).step_by(2) {
         let cell_voltage = read_u16_le(payload, offset)?;
         if cell_voltage != u16::MAX && cell_voltage > 0 {
             cell_voltages.push(cell_voltage);
         }
     }
 
-    let voltage = cell_voltages.iter().copied().sum::<u16>() as f32 / 1000.0;
-    let current_raw = read_i16_le(payload, 25)?;
-    let remaining_raw = payload[35];
+    let voltage = cell_voltages.iter().map(|&v| u32::from(v)).sum::<u32>() as f32 / 1000.0;
+    let current_raw = read_i16_le(payload, 30)?;
+    let remaining_raw = payload[35] as i8;
 
     Some(MavlinkSemanticEvent::BatteryStatus {
         voltage,
@@ -876,10 +872,10 @@ fn parse_vfr_hud(payload: &[u8]) -> Option<MavlinkSemanticEvent> {
     Some(MavlinkSemanticEvent::VfrHud {
         airspeed: read_f32_le(payload, 0)?,
         ground_speed: read_f32_le(payload, 4)?,
-        heading_deg: read_i16_le(payload, 8)?,
-        throttle_percent: read_u16_le(payload, 10)?,
-        alt: read_f32_le(payload, 12)?,
-        climb: read_f32_le(payload, 16)?,
+        heading_deg: read_i16_le(payload, 16)?,
+        throttle_percent: read_u16_le(payload, 18)?,
+        alt: read_f32_le(payload, 8)?,
+        climb: read_f32_le(payload, 12)?,
     })
 }
 
@@ -907,12 +903,12 @@ fn parse_nav_controller_output(payload: &[u8]) -> Option<MavlinkSemanticEvent> {
     Some(MavlinkSemanticEvent::NavControllerOutput {
         nav_roll_deg: read_f32_le(payload, 0)?,
         nav_pitch_deg: read_f32_le(payload, 4)?,
-        nav_bearing_deg: read_i16_le(payload, 8)?,
-        target_bearing_deg: read_i16_le(payload, 10)?,
-        waypoint_distance_m: read_u16_le(payload, 12)?,
-        altitude_error_m: read_f32_le(payload, 14)?,
-        airspeed_error_mps: read_f32_le(payload, 18)?,
-        cross_track_error_m: read_f32_le(payload, 22)?,
+        nav_bearing_deg: read_i16_le(payload, 20)?,
+        target_bearing_deg: read_i16_le(payload, 22)?,
+        waypoint_distance_m: read_u16_le(payload, 24)?,
+        altitude_error_m: read_f32_le(payload, 8)?,
+        airspeed_error_mps: read_f32_le(payload, 12)?,
+        cross_track_error_m: read_f32_le(payload, 16)?,
     })
 }
 
@@ -1038,11 +1034,11 @@ fn parse_timesync(payload: &[u8]) -> Option<MavlinkSemanticEvent> {
 }
 
 fn parse_power_status(payload: &[u8]) -> Option<MavlinkSemanticEvent> {
-    if payload.len() < 8 {
+    if payload.len() < 6 {
         return None;
     }
 
-    let flags = read_u32_le(payload, 4)?;
+    let flags = u32::from(read_u16_le(payload, 4)?);
 
     Some(MavlinkSemanticEvent::PowerStatus {
         logic_rail_voltage: f32::from(read_u16_le(payload, 0)?) / 1000.0,
@@ -1059,19 +1055,19 @@ fn parse_autopilot_version(payload: &[u8]) -> Option<MavlinkSemanticEvent> {
 
     let capabilities = read_u64_le(payload, 0)?;
     let flight_sw_version = u32::from_le_bytes([
-        *payload.get(8)?,
-        *payload.get(9)?,
-        *payload.get(10)?,
-        *payload.get(11)?,
+        *payload.get(16)?,
+        *payload.get(17)?,
+        *payload.get(18)?,
+        *payload.get(19)?,
     ]);
     let board_version = u32::from_le_bytes([
-        *payload.get(20)?,
-        *payload.get(21)?,
-        *payload.get(22)?,
-        *payload.get(23)?,
+        *payload.get(28)?,
+        *payload.get(29)?,
+        *payload.get(30)?,
+        *payload.get(31)?,
     ]);
-    let vendor_id = read_u16_le(payload, 24)?;
-    let product_id = read_u16_le(payload, 26)?;
+    let vendor_id = read_u16_le(payload, 32)?;
+    let product_id = read_u16_le(payload, 34)?;
 
     // MAVLink v2 wire layout places flight_custom_version[8] at offset 36 (after
     // capabilities/uid/4 u32 version fields/2 u16 id fields). Firmware populates
@@ -1158,10 +1154,10 @@ mod tests {
     fn parses_autopilot_version_capabilities_hex() {
         let mut payload = [0u8; 44];
         payload[0..8].copy_from_slice(&0x0000_0000_0000_2024u64.to_le_bytes());
-        payload[8..12].copy_from_slice(&0x010A0000u32.to_le_bytes());
-        payload[20..24].copy_from_slice(&0x12345678u32.to_le_bytes());
-        payload[24..26].copy_from_slice(&0xABCDu16.to_le_bytes());
-        payload[26..28].copy_from_slice(&0x0123u16.to_le_bytes());
+        payload[16..20].copy_from_slice(&0x010A0000u32.to_le_bytes());
+        payload[28..32].copy_from_slice(&0x12345678u32.to_le_bytes());
+        payload[32..34].copy_from_slice(&0xABCDu16.to_le_bytes());
+        payload[34..36].copy_from_slice(&0x0123u16.to_le_bytes());
         // MAVLink v2 wire offset 36..44 is flight_custom_version[8].
         payload[36..44].copy_from_slice(b"FMT-2026");
 
@@ -1184,6 +1180,53 @@ mod tests {
                 assert_eq!(flight_custom_version, "FMT-2026");
             }
             _ => panic!("unexpected semantic event"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod wire_tests {
+    use super::*;
+    fn fixtures() -> Vec<(String, Vec<u8>)> {
+        include_str!("../../tests/fixtures/mavlink-golden.txt").lines().map(|line| {
+            let (name, hex) = line.split_once(' ').unwrap();
+            (name.to_owned(), (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i+2], 16).unwrap()).collect())
+        }).collect()
+    }
+    #[test]
+    fn golden_wire_fields_and_v2_truncation() {
+        for (name, bytes) in fixtures() {
+            let frames = MavlinkFrameBuffer::default().push_bytes(&bytes);
+            assert_eq!(frames.len(), 1, "{name}");
+            let value = serde_json::to_value(parse_semantic_event(&frames[0]).expect(&name)).unwrap();
+            let expected = match name.split("-v").next().unwrap() {
+                "sys_status" => serde_json::json!({"remainingPercent":73}),
+                "sys_status_unknown" => serde_json::json!({"remainingPercent":-1}),
+                "battery_status" => serde_json::json!({"remainingPercent":73, "cellsLabel":"6S telemetry"}),
+                "vfr_hud" => serde_json::json!({"alt":123.5,"climb":-2.5,"headingDeg":270,"throttlePercent":42}),
+                "nav_controller_output" => serde_json::json!({"navBearingDeg":90,"targetBearingDeg":120,"waypointDistanceM":345,"altitudeErrorM":6.5}),
+                "power_status" => serde_json::json!({"logicRailVoltage":5.0,"servoRailVoltage":6.0,"flags":3}),
+                "autopilot_version" => serde_json::json!({"firmwareLabel":"FW 1.10.0","vendorId":43981,"productId":291}),
+                "mission_ack" => serde_json::json!({"result":0}),
+                _ => serde_json::json!({"mavType":2}),
+            };
+            for (key, expected) in expected.as_object().unwrap() { assert_eq!(&value[key], expected, "{name} {key}"); }
+        }
+    }
+    #[test]
+    fn rejects_corruption_and_recovers_at_every_chunk_boundary() {
+        for (_, bytes) in fixtures() {
+            for split in 0..bytes.len() {
+                let mut decoder = MavlinkFrameBuffer::default();
+                assert!(decoder.push_bytes(&bytes[..split]).is_empty());
+                assert_eq!(decoder.push_bytes(&bytes[split..]).len(), 1);
+            }
+            for position in 1..bytes.len() {
+                let mut corrupt = bytes.clone(); corrupt[position] ^= 1;
+                let mut decoder = MavlinkFrameBuffer::default();
+                assert!(decoder.push_bytes(&corrupt).is_empty(), "corrupt byte {position}");
+                assert_eq!(decoder.push_bytes(&bytes).len(), 1, "recovery byte {position}");
+            }
         }
     }
 }

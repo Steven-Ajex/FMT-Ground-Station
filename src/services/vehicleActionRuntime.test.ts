@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { getVtolRequestedMode } from '../view-models/vtolTransition'
 import { groundStationStore } from '../stores/groundStationStore'
 import type { GroundStationState } from '../types/ground-station'
 import { createVehicleActionRuntime, type VehicleActionBridge } from './vehicleActionRuntime'
@@ -581,4 +582,22 @@ describe('createVehicleActionRuntime', () => {
     expect(harness.getState().console.ackState).toBe('ok')
     expect(harness.getState().timeline[0]?.text).toBe('Vehicle confirmation delayed: Arm')
   })
+})
+
+
+it('retains a dispatched VTOL target without an ACK after timeout and an unrelated command', async () => {
+  vi.useFakeTimers()
+  try {
+    const harness = createStateHarness()
+    harness.setState((state) => {
+      const ready = seedVtolReadyState(state)
+      return { ...ready, vehicle: { ...ready.vehicle, vtolState: 'Fixwing' }, vtol: { ...ready.vtol, lastAckAttempt: { actionId: 'vtol-transition', result: 'accepted', at: Date.now() } } }
+    })
+    const runtime = createVehicleActionRuntime({ bridge: { send: vi.fn().mockResolvedValue(undefined) }, getState: harness.getState, setState: harness.setState })
+    await runtime.execute('vtol-retransition')
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(harness.getState().vehicleActionFeedback.status).toBe('timeout')
+    await runtime.execute('hold')
+    expect(getVtolRequestedMode(harness.getState())).toBe('Multicopter')
+  } finally { vi.useRealTimers() }
 })
